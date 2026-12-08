@@ -150,6 +150,7 @@ public:
             if(movie::isMoviePath(p)){const auto transfer=movie::probe(p).transfer;if(!transfer.empty())cs=transfer;}
             else{std::string ext=std::filesystem::path(p).extension().string();for(char& c:ext)c=(char)std::tolower((unsigned char)c);if(ext==".cin")cs="Cineon";else if(ext==".dpx"){std::ifstream f(p,std::ios::binary);f.seekg(801);char transfer=0;if(f.get(transfer)){if(transfer==1 || transfer==3)cs="Cineon";else if(transfer==2)cs="linear";else if(transfer==6)cs="rec709";}}}
         }
+        if (cs == "working") cs = color::workingOf(comp);
         if (cs == color::workingOf(comp)) return isFloatFile(p) ? "" : cs;
         return cs;
     }
@@ -907,6 +908,7 @@ public:
                 cs=fl?working:movie::isMoviePath(path)?"Gamma2.2":ext==".dpx" || ext==".cin"?"Cineon":color::defaultIntegerSpace(comp);
                 if(ext==".dpx" && params.str("dpx_transfer","auto")=="auto")wo.dpxTransfer=1;
             }
+            if (cs == "working") cs = working;
             if(wo.aces)cs="ACES2065-1";
             std::map<std::string,std::string> context;
             for(int i=1;i<=4;++i){const auto key=params.str("context_key"+std::to_string(i));if(!key.empty())context[key]=params.str("context_value"+std::to_string(i));}

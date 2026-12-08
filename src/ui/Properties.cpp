@@ -4981,6 +4981,8 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
         if(!isMovieOutput && !ext.empty()){ImGui::SameLine();if(ImGui::SmallButton("?##writeFormatHelp"))ImGui::OpenPopup("writeFormatHelp");if(ImGui::BeginPopup("writeFormatHelp")){ImGui::TextWrapped("Format options apply to the selected file extension. Unsupported formats are disabled in the menu.");ImGui::EndPopup();}}
         if(ext=="exr"){
             section("EXR Options");draw("aces_compliant");draw("autocrop",nullptr,0,true);
+            draw("deep");
+            if (!c.node->params.flag("deep", false)) draw("data_window");
             ImGui::BeginDisabled(c.node->params.flag("aces_compliant",false));draw("datatype",nullptr,90);draw("compression",nullptr,180);if(c.node->params.str("compression")=="dwaa" || c.node->params.str("compression")=="dwab")draw("dwa_level","compression level");ImGui::EndDisabled();
             draw("hero_view",nullptr,58);draw("metadata",nullptr,185);draw("metadata_noprefix",nullptr,0,true);draw("interleave",nullptr,185);
             ImGui::BeginDisabled(c.node->params.str("interleave","all")=="all");draw("first_part",nullptr,std::max(100.f,ImGui::GetContentRegionAvail().x-kit::labelWidth()));ImGui::EndDisabled();draw("standard_layer_names");
@@ -5027,6 +5029,24 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
             combo("##writeTransform",value=="default"?spaces[0].second:value,198,spaces,[&](const std::string& v){set("colorspace",v);},[&](const std::string& v){return v=="default" || !color::canonical(cfg,v).empty();});
         }
         ImGui::Dummy(ImVec2(1,6));ImGui::Spacing();ImGui::Separator();ImGui::Spacing();ImGui::Dummy(ImVec2(1,5));
+        const bool deepOutput = ext == "exr" && c.node->params.flag("deep", false);
+        if (deepOutput) {
+            ImGui::TextDisabled("Deep EXR writes only the primary output.");
+        } else {
+            draw("also_write", "Also write");
+            if (!getString(c.node, "also_write", "").empty()) {
+                section("Second output");
+                draw("also_colorspace", "Transform");
+                for (const auto& k : def.knobs) {
+                    if (k.name.rfind("also_", 0) != 0 || k.name == "also_write" || k.name == "also_colorspace") continue;
+                    if (k.name == "also_dwa_level") {
+                        const auto compression = c.node->params.str("also_compression", "zip");
+                        if (compression != "dwaa" && compression != "dwab") continue;
+                    }
+                    if (whenOk(c.node, def, k)) draw(k.name.c_str());
+                }
+            }
+        }
         draw("create_directories");draw("render_order",nullptr,72);draw("write_render",nullptr,80,true);draw("first","frame range",72);draw("last","",72,true);draw("use_limit",nullptr,0,true);draw("read_file");
         ImGui::BeginDisabled(!c.node->params.flag("read_file",false));draw("missing_frames",nullptr,105);draw("write_reload",nullptr,80,true);draw("read_all_lines",nullptr,0,true);ImGui::EndDisabled();return;
     }
@@ -5684,17 +5704,6 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
             shown.insert("input_first");
             shown.insert("input_last");
         }
-        for (auto& k : def->knobs) {
-            if (k.type != Knob::Divider) shown.insert(k.name);
-            if (k.type == Knob::Channels) {shown.insert(k.name + "_off");shown.insert(k.name+"_alpha");}  // Merge's A / B channel boxes
-        }
-        drawKnobs(c, *def, mainTabKey);
-        if (n->type == "Group") groupPanel(c, shown);
-        if (n->type == "Keyer") drawUserKnobs(c, shown);
-        if (mlnodes::isML(n)) {
-            drawMLPanel(app, ui, n);
-            shown.insert("ml");
-        }
         auto modeButton = [&](const char* label, const char* mode, const char* tip) {
             PickerState& pk = ui.picker;
             bool on = pk.active && pk.node == n->name && pk.mode == mode;
@@ -5721,10 +5730,14 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         }
         for (auto& k : def->knobs) {
             if (k.type != Knob::Divider) shown.insert(k.name);
-            if (k.type == Knob::Channels) shown.insert(k.name + "_off");  // Merge's A / B channel boxes
+            if (k.type == Knob::Channels) {
+                shown.insert(k.name + "_off");
+                shown.insert(k.name + "_alpha");
+            }
         }
         drawKnobs(c, *def, mainTabKey);
         if (n->type == "Group") groupPanel(c, shown);
+        if (n->type == "Keyer") drawUserKnobs(c, shown);
         if (mlnodes::isML(n)) {
             drawMLPanel(app, ui, n);
             shown.insert("ml");
@@ -5948,8 +5961,10 @@ void drawProperties(App& app, UiState& ui) {
         ImGui::SameLine(0, 5);
         const ImVec2 lock = ImGui::GetCursorScreenPos();
         const float controlHeight = ImGui::GetFrameHeight();
-        if (ImGui::InvisibleButton("##lock", ImVec2(20, controlHeight)))
+        if (ImGui::InvisibleButton("##lock", ImVec2(20, controlHeight))) {
             app.floatNewPanels = !app.floatNewPanels;
+            app.saveSettings();
+        }
         const bool locked = app.floatNewPanels;
         const bool highlighted = ImGui::IsItemHovered() || ImGui::IsItemActive();
         auto* draw = ImGui::GetWindowDrawList();
@@ -5977,7 +5992,10 @@ void drawProperties(App& app, UiState& ui) {
         if(glyph("##clear",1))app.panels.clear();
         if(ImGui::IsItemHovered())ImGui::SetTooltip("Close all property panels");
         if(glyph("##settings",2))ImGui::OpenPopup("properties_options");
-        if(ImGui::BeginPopup("properties_options")){kit::checkbox("Float new panels",&app.floatNewPanels);ImGui::EndPopup();}
+        if(ImGui::BeginPopup("properties_options")){
+            if (kit::checkbox("Float new panels", &app.floatNewPanels)) app.saveSettings();
+            ImGui::EndPopup();
+        }
         ImGui::Dummy(ImVec2(1,4));
     }
     std::vector<std::string> close;

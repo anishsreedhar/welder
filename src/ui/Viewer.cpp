@@ -187,7 +187,11 @@ void viewerResolutionCombo(ViewerState& v, const char* label) {
         char ratio[16];
         std::snprintf(ratio, sizeof(ratio), "1:%d", divisor);
         const bool selected = v.resolutionDivisor == divisor;
-        if (ImGui::Selectable(divisor == 0 ? "Auto" : ratio, selected)) v.resolutionDivisor = divisor;
+        if (ImGui::Selectable(divisor == 0 ? "Auto" : ratio, selected)) {
+            v.resolutionDivisor = divisor;
+            v.fullRes = false;
+            v.reqScale = 0;
+        }
         if (selected) ImGui::SetItemDefaultFocus();
     }
     ImGui::EndCombo();
@@ -1037,12 +1041,17 @@ static void drawReferenceToolbar(App& app, UiState& ui, ViewerState& v, Node* vn
     if(ImGui::BeginCombo("##layer",v.layer.c_str())) {
         for(const char* layer:{"none","rgb","rgba"}) if(ImGui::Selectable(layer,v.layer==layer)) {v.layer=layer;v.dirtyTexture=true;}
         ImGui::SeparatorText("other layers");
-        for(auto& layer:v.layers) if(layer!="rgba" && ImGui::Selectable(layer.c_str(),v.layer==layer)){v.layer=layer;v.dirtyTexture=true;}
+        for(auto& layer:v.layers) if(layer!="rgba" && layer!="none" && layer!="rgb" && ImGui::Selectable(layer.c_str(),v.layer==layer)){v.layer=layer;v.dirtyTexture=true;}
         ImGui::EndCombo();
     }
     ImGui::SameLine(); ImGui::SetNextItemWidth(99);
-    const std::string alphaLabel=v.alphaChannel.empty()||v.alphaChannel=="A"?"rgba.alpha":v.alphaChannel;
+    const std::string alphaLabel = v.alphaChannel.empty() ? v.layer + ".alpha" :
+                                   v.alphaChannel == "A" ? "rgba.alpha" : v.alphaChannel;
     if(ImGui::BeginCombo("##alpha",alphaLabel.c_str())) {
+        if (ImGui::Selectable("Layer alpha", v.alphaChannel.empty())) {
+            v.alphaChannel.clear();
+            v.dirtyTexture = true;
+        }
         for(auto c:std::vector<std::string>{"R","G","B","A"}) {
             const std::string label=c=="R"?"rgba.red":c=="G"?"rgba.green":c=="B"?"rgba.blue":"rgba.alpha";
             if(ImGui::Selectable(label.c_str(),v.alphaChannel==c)){v.alphaChannel=c;v.dirtyTexture=true;}
@@ -1068,7 +1077,7 @@ static void drawReferenceToolbar(App& app, UiState& ui, ViewerState& v, Node* vn
     ImGui::SameLine(width-349);
     if(viewerToolIcon("safe",0,v.safeZone,"Safe zones: 90% action and 80% title"))v.safeZone=!v.safeZone; ImGui::SameLine();
     if(viewerToolIcon("crop",1,v.cropFormat,"Crop display to project format"))v.cropFormat=!v.cropFormat; ImGui::SameLine();
-    if(viewerToolIcon("proxy",2,v.proxy,"Proxy rendering: use the chosen 1:N resolution")){v.proxy=!v.proxy;if(v.proxy&&v.resolutionDivisor<=1)v.resolutionDivisor=2;if(!v.proxy)v.resolutionDivisor=1;v.reqScale=0;} ImGui::SameLine();
+    if(viewerToolIcon("proxy",2,v.proxy,"Proxy rendering: use the chosen 1:N resolution")){v.fullRes=false;v.proxy=!v.proxy;if(v.proxy&&v.resolutionDivisor<=1)v.resolutionDivisor=2;if(!v.proxy)v.resolutionDivisor=1;v.reqScale=0;} ImGui::SameLine();
     if(viewerToolIcon("full",3,v.fullBuffer,"Full buffer: render and cache the complete frame")){v.fullBuffer=!v.fullBuffer;v.reqScale=0;} ImGui::SameLine();
     if(viewerToolIcon("cache",4,app.precaching(),"Cache the playback range in the background"))app.setPrecache(!app.precaching()); ImGui::SameLine();
     if(viewerToolIcon("refresh",5,app.rendering(),"Refresh Viewer: clear cached buffers and render again")){app.clearCaches();app.requestView(true);} ImGui::SameLine();
@@ -1084,8 +1093,7 @@ static void drawReferenceToolbar(App& app, UiState& ui, ViewerState& v, Node* vn
     if(ImGui::IsItemHovered()&&ImGui::IsMouseDoubleClicked(0))v.fitPending=true;
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Viewer zoom; double-click to fit (F)");
     ImGui::SameLine();ImGui::SetNextItemWidth(65);
-    char r[12];std::snprintf(r,sizeof r,"1:%d",std::max(1,v.resolutionDivisor));
-    if(ImGui::BeginCombo("##res",r)){for(int i:{1,2,4,8,16,32}){char b[12];std::snprintf(b,sizeof b,"1:%d",i);if(ImGui::Selectable(b,v.resolutionDivisor==i)){v.resolutionDivisor=i;v.proxy=i>1;v.reqScale=0;}}ImGui::EndCombo();}
+    viewerResolutionCombo(v, "##res");
     ImGui::SameLine();if(viewerToolIcon("settings",8,v.openSettings,"Viewer tools and display settings"))v.openSettings=true;
     ImGui::SetCursorPos(ImVec2(2,24));
     const float secondRowWidth = std::max(345.0f, visibleWidth);
@@ -1237,6 +1245,7 @@ static bool drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     if (!cinema) {
     drawReferenceToolbar(app, ui, v, vn, aPipe, bPipe, active);
     if(v.openSettings){ImGui::OpenPopup("viewer_tools");v.openSettings=false;}
+    ImGui::SetNextWindowSizeConstraints(ImVec2(400, 0), ImVec2(std::max(400.f, ImGui::GetMainViewport()->WorkSize.x - 32), ImGui::GetMainViewport()->WorkSize.y - 32));
     if(ImGui::BeginPopup("viewer_tools")) {
     // ---- toolbar: grouped segments (what's viewed | channels | display | view), status on the right
     ImGui::SetCursorPos(ImVec2(8, ImGui::GetCursorPosY() + 6));
@@ -1590,6 +1599,23 @@ static bool drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         v.rowRightW[1] = ImGui::GetItemRectSize().x;
     }
     ImGui::Dummy(ImVec2(0, 2));
+        ImGui::SeparatorText("Sampling and display");
+        if (ImGui::Button(v.sampleArmed ? "Cancel pick" : "Pick pixel or area")) {
+            v.sampleArmed = !v.sampleArmed;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        ImGui::Combo("Pixel readout", &v.sampleDisplay, "HSVL\0" "8-bit\0" "8-bit hex\0");
+        if (active && ImGui::Button("Update once (U)")) app.requestView(true);
+        ImGui::PushItemWidth(160);
+        viewerDisplayOptions(v);
+        ImGui::PopItemWidth();
+        ImGui::Checkbox("overlays (shapes, handles, format, bbox)  [Q]", &v.overlays);
+        ImGui::Checkbox("matte overlay  [M]", &v.matte);
+        ImGui::Checkbox("deep samples under the cursor", &v.deepReadout);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Viewing a deep node: rest the cursor on a pixel to list its samples (depth, colour, alpha).");
         ImGui::EndPopup();
     }
 
@@ -1849,7 +1875,7 @@ static bool drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         const Box& b = v.texBounds;
         const double s = v.texScale;
         // Shift+O: overscan off hides what lies outside the format
-        const bool clipFmt = (v.cropFormat || !v.overscan) && res.format.width > 0 && res.format.height > 0;
+        const bool clipFmt = v.cropFormat && res.format.width > 0 && res.format.height > 0;
         auto drawClipped = [&](unsigned tex, ImVec2 off, const DisplayParams& p) {
             const ImVec2 a0 = toScreen(b.x1 / s + off.x, b.y2 / s + off.y), a1 = toScreen(b.x2 / s + off.x, b.y1 / s + off.y);
             if (v.roiEnabled && !v.roi.empty())
@@ -2198,34 +2224,6 @@ static bool drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     }
     ImGui::Dummy(ImVec2(0, 0));
 
-    // ---- S: viewer settings
-    if (v.openSettings) {
-        v.openSettings = false;
-        ImGui::OpenPopup("viewer_settings");
-    }
-    if (ImGui::BeginPopup("viewer_settings")) {
-        ImGui::TextDisabled("Viewer settings");
-        ImGui::Separator();
-        ImGui::SetNextItemWidth(160);
-        ImGui::SliderFloat("f/stop", &v.fstop, -6.0f, 6.0f, "%.1f");
-        ImGui::SetNextItemWidth(160);
-        ImGui::SliderFloat("gamma", &v.gamma, 0.2f, 4.0f, "%.2f");
-        ImGui::SetNextItemWidth(160);
-        viewerResolutionCombo(v, "resolution");
-        viewerDisplayOptions(v);
-        ImGui::Checkbox("full resolution (no automatic downscale)", &v.fullRes);
-        ImGui::Checkbox("overlays (shapes, handles, format, bbox)  [Q]", &v.overlays);
-        ImGui::Checkbox("matte overlay  [M]", &v.matte);
-        ImGui::Checkbox("deep samples under the cursor", &v.deepReadout);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Viewing a deep node: rest the cursor on a pixel to list its samples (depth, colour, alpha).");
-        bool paused = app.viewPaused;
-        if (active && ImGui::Checkbox("pause updates  [P]", &paused)) {
-            app.viewPaused = paused;
-            if (!paused) app.requestView();
-        }
-        ImGui::EndPopup();
-    }
     ImGui::End();
     return true;
 }

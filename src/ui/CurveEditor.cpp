@@ -512,6 +512,7 @@ void drawCurveEditor(App& app, UiState& ui) {
     // ---- right: the graph
     ImGui::BeginChild("##graph", ImVec2(0, -footerH), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::Checkbox("hide flat", &st.hideFlat);
+    ImGui::SetItemTooltip("Hide curves whose keys all have the same value");
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImVec2 sz = ImGui::GetContentRegionAvail();
     sz.x = std::max(sz.x, 50.0f);

@@ -4296,6 +4296,7 @@ int main(int argc, char** argv) {
                    "displays: {Monitor: [!<View> {name: Dailies, colorspace: Cineon}]}\n"
                    "file_rules: [!<Rule> {name: Default, colorspace: ShowLinear}]\n"
                    "colorspaces:\n  - !<ColorSpace> {name: ShowLinear, aliases: [lin_rec709], bitdepth: 32f}\n"
+                   "  - !<ColorSpace> {name: sRGB - Texture, aliases: [srgb_tx], bitdepth: 32f}\n"
                    "  - !<ColorSpace> {name: Cineon, bitdepth: 32f, from_scene_reference: !<FileTransform> {src: show.cube}}\n";
             Comp shot;
             shot.baseDir = dir;
@@ -4305,6 +4306,11 @@ int main(int argc, char** argv) {
                 std::ofstream(show / "show.cube") << "LUT_1D_SIZE 2\n0 0 0\n" << gain << " " << gain << " " << gain << "\n";
                 CHECK(color::reloadConfig(config).empty());
                 color::matchProjectSpaces(shot);
+                CHECK(shot.project.integerSpace == "sRGB - Texture");
+                CHECK(color::canonical(config, "sRGB") == "sRGB - Texture");
+                CHECK(color::convert(config, color::kSrgbTexture, "ShowLinear", nullptr) != nullptr);
+                CHECK(color::convertWithContext(config, "ShowLinear", "sRGB", {{"SHOT", "test"}}, nullptr) != nullptr);
+                CHECK(color::canonical(config, "UnknownShowSpace").empty());
                 CHECK(shot.project.workingSpace == "ShowLinear");
                 CHECK(color::defaultView(config, "Monitor") == "Dailies");
                 const auto t = color::convert(config, "lin_rec709", "Cineon", nullptr);

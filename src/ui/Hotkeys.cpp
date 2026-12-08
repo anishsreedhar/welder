@@ -84,7 +84,7 @@ const std::vector<Shortcut>& shortcuts() {
         {"Node Graph", "Ctrl+A", "select all", true, "graph.select_all"},
         {"Node Graph", "Ctrl+C", "copy nodes", true, "graph.copy"},
         {"Node Graph", "Ctrl+X", "cut nodes", true, "graph.cut"},
-        {"Node Graph", "Ctrl+V", "paste nodes (also nodes copied in another .nk app)", true, "graph.paste"},
+        {"Node Graph", "Ctrl+V", "paste nodes, .nk clipboard text or a footage path", true, "graph.paste"},
         {"Node Graph", "Alt+C", "duplicate the selected nodes", true, "graph.duplicate"},
         {"Node Graph", "Alt+B", "duplicate and branch", true, "graph.duplicate_branch"},
         {"Node Graph", "Ctrl+D", "disconnect the selected nodes from their inputs", true, "graph.disconnect"},
@@ -506,7 +506,7 @@ void handleHotkeys(App& app, UiState& ui) {
         if ((d = digitPressed(false, false, true)) >= 0) { v.zoom = zoomPreset(d, false); return; }
         if (keymap::act("viewer.gain_down", true)) { v.fstop -= 0.5f; return; }
         if (keymap::act("viewer.gain_up", true)) { v.fstop += 0.5f; return; }
-        if (keymap::act("viewer.overscan")) { v.overscan = !v.overscan; return; }
+        if (keymap::act("viewer.overscan")) { v.cropFormat = !v.cropFormat; return; }
         if (keymap::act("viewer.dual")) { v.dual = (v.dual + 1) % 3; v.fitPending = true; return; }
         if (keymap::act("viewer.dual_channels")) { v.channelB = v.channelB >= 5 ? -1 : v.channelB + 1; return; }
         if (keymap::act("viewer.settings")) { v.openSettings = true; return; }

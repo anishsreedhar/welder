@@ -134,8 +134,6 @@ struct ViewerState {
     std::string deepNode;
     bool deepAsked = false;
     DeepPtr deepAt;
-    // Shift+O: pixels outside the format shown (overscan) or hidden
-    bool overscan = true;
     // D: this node twice, beside itself (1) or above (2), the second copy in its own channels
     // (Shift+D: channelB, -1 = as the first); also B's channels when comparing side by side
     int dual = 0;

@@ -544,7 +544,7 @@ class EndToEnd(unittest.TestCase):
     """The example script translates and loads in the Welder CLI (if built)."""
 
     def test_example_loads(self):
-        exe = os.path.join(ROOT, "build", "strata")
+        exe = os.environ.get("WELDER_TEST_CLI") or os.environ.get("WELDER_BIN") or os.path.join(ROOT, "build", "strata")
         nk = os.path.join(ROOT, "examples", "nk", "shot010_comp_v003.nk")
         comp, report = nk2strata.convert(nk)
         self.assertEqual(report["nodes_total"], 24)  # with the backdrop, the group's Input / Output and the Viewer
@@ -1459,7 +1459,7 @@ class ExportRoundTrip(unittest.TestCase):
     """Welder -> .nk (welder nk) -> Welder (this importer) keeps the comp."""
 
     def roundtrip(self, comp_path):
-        exe = os.environ.get("WELDER_TEST_CLI")
+        exe = os.environ.get("WELDER_TEST_CLI") or os.environ.get("WELDER_BIN")
         if not exe:
             exe = next((os.path.join(ROOT, *p) for p in (
                 ("build", "welder"), ("build", "welder.exe"),

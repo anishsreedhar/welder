@@ -33,11 +33,15 @@ void matchProjectSpaces(Comp& comp) {
     const auto config = configOf(&comp);
     if (!haveOCIO() || !configError(config).empty()) return;
     auto& p = comp.project;
-    if (canonical(config, p.workingSpace).empty()) {
+    const auto working = canonical(config, p.workingSpace);
+    if (!working.empty()) p.workingSpace = working;
+    else {
         const auto linear = canonical(config, "scene_linear");
         if (!linear.empty()) p.workingSpace = linear;
     }
-    if (canonical(config, p.integerSpace).empty()) {
+    const auto integer = canonical(config, p.integerSpace);
+    if (!integer.empty()) p.integerSpace = integer;
+    else {
         for (const char* role : {kSrgbTexture, "texture_paint", "color_picking", "scene_linear"}) {
             const auto space = canonical(config, role);
             if (!space.empty()) { p.integerSpace = space; break; }
@@ -289,10 +293,28 @@ std::string defaultView(const std::string& config, const std::string& d) {
     return "Un-tone-mapped";
 }
 
+#ifdef STRATA_HAVE_OCIO
+// Different ACES releases use different names for the same texture encoding.
+// Prefer the show's exact names, aliases and roles. Never substitute a log
+// texture_paint role for an sRGB input just because its spelling changed.
+static std::string configSpace(const OCIO::ConstConfigRcPtr& config, const std::string& name) {
+    if (config->getColorSpace(name.c_str())) return name;
+    if (name == kSrgbTexture || name == "sRGB" || name == "sRGB - Texture" || name == "srgb_tx" || name == "srgb_texture") {
+        for (const char* candidate : {kSrgbTexture, "sRGB - Texture", "Utility - sRGB - Texture", "srgb_tx", "srgb_texture", "sRGB"})
+            if (auto space = config->getColorSpace(candidate)) return space->getName();
+    }
+    if (name == "linear" || name == kLinearRec709 || name == "lin_rec709" || name == "lin_srgb") {
+        for (const char* candidate : {kLinearRec709, "lin_rec709", "lin_srgb", "Utility - Linear - sRGB"})
+            if (auto space = config->getColorSpace(candidate)) return space->getName();
+    }
+    return name;
+}
+#endif
+
 std::string canonical(const std::string& config, const std::string& space) {
 #ifdef STRATA_HAVE_OCIO
     if (auto c = cfg(config, nullptr)) {
-        auto cs = c->getColorSpace(space.c_str());  // names, aliases and roles
+        auto cs = c->getColorSpace(configSpace(c, space).c_str());  // names, aliases and roles
         if (cs) return cs->getName();
         return builtinKind(space) >= 4 ? space : "";  // Welder's own transfer spaces (convert bridges them)
     }
@@ -319,6 +341,8 @@ TransformPtr convert(const std::string& config, const std::string& src, const st
     const int builtinSource=builtinKind(src),builtinDest=builtinKind(dst);
 #ifdef STRATA_HAVE_OCIO
     if (auto c = cfg(config, err)) {
+        const auto from = configSpace(c, src), to = configSpace(c, dst);
+        if (from != src || to != dst) return convert(config, from, to, err);
         // Welder's own transfer spaces (Cineon, Gamma1.8-2.8, rec709: the DPX / Cineon and integer
         // defaults) that this config doesn't define - the ACES configs have no "Cineon" - are bridged
         // through a scene-linear space the config does know.
@@ -364,7 +388,7 @@ TransformPtr convertWithContext(const std::string& config,const std::string& src
     if(!vars.empty())if(auto c=cfg(config,err)){
         auto context=c->getCurrentContext()->createEditableCopy();std::string key="context|"+config+"|"+c->getCacheID()+"|"+src+"|"+dst;
         for(const auto& [k,v]:vars){context->setStringVar(k.c_str(),v.c_str());key+='|'+k+'='+v;}
-        return cached(key,[&]{return c->getProcessor(context,src.c_str(),dst.c_str());},err);
+        return cached(key,[&]{return c->getProcessor(context,configSpace(c, src).c_str(),configSpace(c, dst).c_str());},err);
     }
 #else
     (void)vars;
