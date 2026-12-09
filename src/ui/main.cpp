@@ -671,6 +671,10 @@ int main(int argc, char** argv) {
         app.setProfiling(true);
     }
 
+    // The constructor's empty comp predates loadSettings. Apply new-project defaults
+    // to the startup comp too; files and autosave recovery retain their own settings.
+    if(opt.file.empty() && (opt.screenshot.empty() || envFlag("STRATA_TEST_LOAD_PREFS")))app.newComp();
+
     // Open a file from the command line.
     if (!opt.file.empty()) {
         std::string err;
@@ -768,6 +772,8 @@ int main(int argc, char** argv) {
         prepareNodeLabelFonts();
         if(!app.preferences.empty()) {
             io.FontDefault=preferenceFont(app.preferences.value("ui_font",std::string("Verdana")),(app.preferences.value("ui_font_bold",false)?1:0)+(app.preferences.value("ui_font_italic",false)?2:0));
+            theme().regular=io.FontDefault;
+            theme().medium=preferenceFont(app.preferences.value("ui_font",std::string("Verdana")),1+(app.preferences.value("ui_font_italic",false)?2:0));
             ImGui::GetStyle().FontSizeBase=uiFontPixels(app.preferences.value("ui_font_size",11.f),theme().uiScale);
         }
         ImGui_ImplOpenGL3_NewFrame();

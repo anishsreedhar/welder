@@ -363,7 +363,7 @@ void drawTrackerToolbar(App& app, UiState& ui) {
         ImGui::SetNextItemWidth(118);
         if (kit::beginComboFlat("##grab", gb.c_str())) {
             for (const char* o : {"on first frame", "every frame", "every n frames", "if error above", "if error below", "custom"})
-                if (ImGui::Selectable(o, gb == o)) setNodeParam(app, name, "grab_behavior", o);
+                if (preferenceSelectable(o, gb == o)) setNodeParam(app, name, "grab_behavior", o);
             ImGui::EndCombo();
         }
         tip("pattern grab behavior: when tracking takes a new reference pattern");
@@ -1112,7 +1112,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
             ImGui::TableNextColumn();
             char num[16];
             std::snprintf(num, sizeof(num), "%d", i + 1);
-            if (ImGui::Selectable(num, false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
+            if (preferenceSelectable(num, false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
                 if (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift) {
                     if (st.sel.count(i)) st.sel.erase(i);
                     else st.sel.insert(i);
@@ -1265,7 +1265,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
         ImGui::SetNextItemWidth(150);
         if (kit::beginComboFlat("##fillmethod", kMethods[st.fillMethod])) {
             for (int k = 0; k < 4; ++k)
-                if (ImGui::Selectable(kMethods[k], st.fillMethod == k)) st.fillMethod = k;
+                if (preferenceSelectable(kMethods[k], st.fillMethod == k)) st.fillMethod = k;
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
@@ -1350,7 +1350,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
     ImGui::SetNextItemWidth(300);
     if (kit::beginComboFlat("##export", kExports[st.exportChoice])) {
         for (int k = 0; k < (int)(sizeof(kExports) / sizeof(kExports[0])); ++k)
-            if (ImGui::Selectable(kExports[k], st.exportChoice == k)) st.exportChoice = k;
+            if (preferenceSelectable(kExports[k], st.exportChoice == k)) st.exportChoice = k;
         ImGui::EndCombo();
     }
     ImGui::SameLine();

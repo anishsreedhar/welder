@@ -11,6 +11,7 @@
 #include <limits>
 
 #include "Panels.h"
+#include "PreferenceSettings.h"
 #include "core/NetPath.h"
 #include "PanelKit.h"
 #include "nodes/Track.h"
@@ -517,7 +518,7 @@ void keyButton(Ctx& c, const KnobDef& k, int n, const std::vector<double>& cur, 
     ImVec2 ctr(p.x + h * 0.4f, p.y + h * 0.5f);
     float r = h * 0.28f;
     ImVec2 pts[4] = {{ctr.x, ctr.y - r}, {ctr.x + r, ctr.y}, {ctr.x, ctr.y + r}, {ctr.x - r, ctr.y}};
-    ImU32 col = onKey ? IM_COL32(90, 170, 255, 255) : anim ? IM_COL32(90, 170, 255, 120) : IM_COL32(110, 110, 110, 255);
+    ImU32 col = onKey ? preferenceColor("keyframe_color",IM_COL32(90,170,255,255)) : anim ? preferenceColor("animated_color",IM_COL32(90,170,255,120)) : IM_COL32(110,110,110,255);
     if(reference) {
         dl->AddRectFilled(p,ImVec2(p.x+h,p.y+h),ImGui::IsItemHovered()?IM_COL32(75,75,75,255):IM_COL32(62,62,62,255));
         dl->AddRect(p,ImVec2(p.x+h,p.y+h),IM_COL32(25,25,25,255));
@@ -672,7 +673,7 @@ void numericKnob(Ctx& c, const KnobDef& k) {
     kit::takeAltClick();  // nothing left over from another knob
     // expression-driven: purple (red when it fails); animated: blue
     if (hasX) ImGui::PushStyleColor(ImGuiCol_FrameBg, exprErr.empty() ? ImVec4(0.33f, 0.2f, 0.45f, 1.0f) : ImVec4(0.5f, 0.16f, 0.16f, 1.0f));
-    else if (anim) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.16f, 0.27f, 0.42f, 1.0f));
+    else if (anim) ImGui::PushStyleColor(ImGuiCol_FrameBg,preferenceColor("animated_color",IM_COL32(41,69,107,255)));
     const bool referenceControls=c.node->type=="Blur" || c.node->type=="Write" || c.node->type=="Grade" || c.node->type=="ColorCorrect" || c.node->type=="Merge" || c.node->type=="Transform" || c.node->type=="TransformMasked";
     float avail = ImGui::GetContentRegionAvail().x - (k.noAnim ? 0 : ImGui::GetFrameHeight() * (referenceControls?1.f:.8f) + ImGui::GetStyle().ItemSpacing.x);
     if (k.half) {  // half the row, when both halves have room for a field and a slider; else the whole row
@@ -1318,7 +1319,7 @@ void gradientKnob(Ctx& c, const KnobDef& k, float avail) {
     ImGui::SetNextItemWidth(160);
     if (kit::beginComboFlat("##preset", "presets...")) {
         for (auto& [name, stops] : gradientPresets())
-            if (ImGui::Selectable(name)) {
+            if (preferenceSelectable(name)) {
                 c.app.checkpoint();
                 commit(stops);
                 stt.sel = 0;
@@ -1357,7 +1358,7 @@ void ocioKnob(Ctx& c, const KnobDef& k, float avail) {
         return;
     }
     for (auto& o : k.options)
-        if (ImGui::Selectable(o.c_str(), o == cur)) set(o);
+        if (preferenceSelectable(o.c_str(), o == cur)) set(o);
     if (!k.options.empty()) ImGui::Separator();
     if (k.type == Knob::ColorSpace) {
         static char filter[64] = {0};
@@ -1380,20 +1381,20 @@ void ocioKnob(Ctx& c, const KnobDef& k, float avail) {
                 ImGui::SeparatorText(family.empty() ? "other" : family.c_str());
             }
             bool sel = sp.name == cur || std::find(sp.aliases.begin(), sp.aliases.end(), cur) != sp.aliases.end();
-            if (ImGui::Selectable(sp.name.c_str(), sel)) set(sp.name);
+            if (preferenceSelectable(sp.name.c_str(), sel)) set(sp.name);
             if (!sp.description.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", sp.description.c_str());
         }
     } else if (k.type == Knob::OcioDisplay) {
         for (auto& d : color::displays(cfg))
-            if (ImGui::Selectable(d.c_str(), d == cur)) set(d);
+            if (preferenceSelectable(d.c_str(), d == cur)) set(d);
     } else if (k.type == Knob::OcioView) {
         std::string d = getString(c.node, "display", "");
         if (d.empty()) d = color::defaultDisplay(cfg);
         for (auto& v : color::views(cfg, d))
-            if (ImGui::Selectable(v.c_str(), v == cur)) set(v);
+            if (preferenceSelectable(v.c_str(), v == cur)) set(v);
     } else {
         for (auto& l : color::looks(cfg))
-            if (ImGui::Selectable(l.c_str(), l == cur)) set(l);
+            if (preferenceSelectable(l.c_str(), l == cur)) set(l);
     }
     ImGui::EndCombo();
 }
@@ -1470,7 +1471,7 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
         }
         const bool selected=ranges ? stt.allRanges || stt.sel==n : stt.sel==n;
         ImGui::PushStyleColor(ImGuiCol_Text,ranges?(selected?IM_COL32(0,0,0,255):IM_COL32(210,210,210,255)):curveColour(n));
-        if (ImGui::Selectable(n.c_str(),selected,0,ImVec2(listW-(ranges?2:30),ranges?13:0))) {stt.sel=n;stt.allRanges=false;}
+        if (preferenceSelectable(n.c_str(),selected,0,ImVec2(listW-(ranges?2:30),ranges?13:0))) {stt.sel=n;stt.allRanges=false;}
         ImGui::PopStyleColor();
         ImGui::PopID();
     }
@@ -1728,7 +1729,7 @@ static void mergeChannelsKnob(Ctx& c, const KnobDef& k, float avail) {
     if(kit::beginCombo("##layer",layer.c_str(),menu)){
         std::vector<std::string> options={"none","all","rgba","rgb","alpha"};
         for(auto& ch:channels){auto dot=ch.find('.');if(dot!=std::string::npos){std::string l=ch.substr(0,dot);if(std::find(options.begin(),options.end(),l)==options.end())options.push_back(l);}}
-        for(auto& l:options)if(ImGui::Selectable(l.c_str(),l==layer)){
+        for(auto& l:options)if(preferenceSelectable(l.c_str(),l==layer)){
             set(k.name,l);
             if(ab){json off=json::array();if(l=="rgb")off.push_back("A");if(l=="alpha")off={"R","G","B"};set(k.name+"_off",off);}
         }
@@ -1740,8 +1741,8 @@ static void mergeChannelsKnob(Ctx& c, const KnobDef& k, float avail) {
         ImGui::SameLine();if(kit::checkbox("##extra",&enabled))set(alphaKey,enabled?"A":"none");
         ImGui::SameLine();
         if(kit::beginCombo("##extraChannel",ch.c_str(),std::max(70.f,ImGui::GetContentRegionAvail().x-22))){
-            if(ImGui::Selectable("none",!enabled))set(alphaKey,"none");
-            for(auto& name:channels)if(ImGui::Selectable(name.c_str(),name==ch))set(alphaKey,name);
+            if(preferenceSelectable("none",!enabled))set(alphaKey,"none");
+            for(auto& name:channels)if(preferenceSelectable(name.c_str(),name==ch))set(alphaKey,name);
             ImGui::EndCombo();
         }
     } else {
@@ -1760,21 +1761,21 @@ static void mergeChannelsKnob(Ctx& c, const KnobDef& k, float avail) {
         const std::string alpha=getString(c.node,alphaKey,"A");
         auto display=[](const std::string& ch){return ch=="A"?std::string("rgba.alpha"):ch=="R"?std::string("rgba.red"):ch=="G"?std::string("rgba.green"):ch=="B"?std::string("rgba.blue"):ch;};
         if(kit::beginCombo("##alpha",display(alpha).c_str(),std::max(65.f,ImGui::GetContentRegionAvail().x-23))){
-            for(auto& ch:channels)if(ImGui::Selectable(display(ch).c_str(),ch==alpha))set(alphaKey,ch);
+            for(auto& ch:channels)if(preferenceSelectable(display(ch).c_str(),ch==alpha))set(alphaKey,ch);
             ImGui::EndCombo();
         }
     }
     ImGui::SameLine(0,3);
     if(ImGui::SmallButton("="))ImGui::OpenPopup("##channelMenu");
     if(ImGui::BeginPopup("##channelMenu")){
-        if(ImGui::Selectable("Reset channels")){set(k.name,extra?"none":"rgba");set(alphaKey,extra?"none":"A");if(ab)set(k.name+"_off",json::array());}
+        if(preferenceSelectable("Reset channels")){set(k.name,extra?"none":"rgba");set(alphaKey,extra?"none":"A");if(ab)set(k.name+"_off",json::array());}
         ImGui::EndPopup();
     }
 }
 
 static bool writeChannelMenuItem(const std::string& text,bool selected,float width=150) {
     ImGui::PushID(text.c_str());
-    const bool clicked=ImGui::Selectable("##channel",selected,0,ImVec2(std::max(width,ImGui::CalcTextSize(text.c_str()).x+28),16));
+    const bool clicked=preferenceSelectable("##channel",selected,0,ImVec2(std::max(width,ImGui::CalcTextSize(text.c_str()).x+28),16));
     const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();const float cy=(a.y+b.y)*.5f,x=a.x+2,y=cy-5.5f;
     auto* d=ImGui::GetWindowDrawList();
     d->AddRectFilled(ImVec2(x,y),ImVec2(x+11,y+11),IM_COL32(58,58,58,255));d->AddRect(ImVec2(x,y),ImVec2(x+11,y+11),IM_COL32(24,24,24,255));
@@ -1834,11 +1835,11 @@ static void gradeChannelsKnob(Ctx& c,const KnobDef& k,float avail) {
             }
             ImGui::EndMenu();
         }
-        if(ImGui::Selectable("new"))requestNew(false);
+        if(preferenceSelectable("new"))requestNew(false);
       }else{
         std::vector<std::string> layers={"none","rgb","rgba","alpha","all"};
         for(auto& ch:available){auto dot=ch.find('.');if(dot!=std::string::npos){std::string l=ch.substr(0,dot);if(std::find(layers.begin(),layers.end(),l)==layers.end())layers.push_back(l);}}
-        for(auto& l:layers)if(ImGui::Selectable(l.c_str(),l==layer))store(l);
+        for(auto& l:layers)if(preferenceSelectable(l.c_str(),l==layer))store(l);
       }
         ImGui::EndCombo();
     }
@@ -1862,11 +1863,11 @@ static void gradeChannelsKnob(Ctx& c,const KnobDef& k,float avail) {
                 for(const auto& [name,channels]:registry)for(const auto& channel:channels)if(writeChannelMenuItem(channel,extra==channel))replaceExtra(channel);
                 ImGui::EndMenu();
             }
-            if(ImGui::Selectable("new"))requestNew(true);
-        }else{if(ImGui::Selectable("none",extras.empty()))replaceExtra("none");for(auto& ch:available)if(ImGui::Selectable(display(ch).c_str(),ch==extra))replaceExtra(ch);}
+            if(preferenceSelectable("new"))requestNew(true);
+        }else{if(preferenceSelectable("none",extras.empty()))replaceExtra("none");for(auto& ch:available)if(preferenceSelectable(display(ch).c_str(),ch==extra))replaceExtra(ch);}
         ImGui::EndCombo();}
     ImGui::SameLine(0,3);if(ImGui::SmallButton("="))ImGui::OpenPopup("##channelsMenu");
-    if(ImGui::BeginPopup("##channelsMenu")){if(ImGui::Selectable("Reset channels"))chooseLayer("rgb");ImGui::EndPopup();}
+    if(ImGui::BeginPopup("##channelsMenu")){if(preferenceSelectable("Reset channels"))chooseLayer("rgb");ImGui::EndPopup();}
     if(write){ImGui::PopStyleVar();ImGui::PopStyleColor(2);
         if(newChannel.request){ImGui::OpenPopup("New Write channels");newChannel.request=false;}
         if(ImGui::BeginPopupModal("New Write channels",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
@@ -2015,7 +2016,7 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
             if (std::find(opts.begin(), opts.end(), l) == opts.end()) opts.push_back(l);
         if (std::find(opts.begin(), opts.end(), layer) == opts.end()) opts.push_back(layer);
         for (auto& o : opts)
-            if (ImGui::Selectable(o.c_str(), o == layer)) {
+            if (preferenceSelectable(o.c_str(), o == layer)) {
                 std::set<std::string> all;
                 for (auto& ch : layerChannels(o)) all.insert(ch);
                 if (o == "rgb") all.erase("A");
@@ -2298,7 +2299,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
             if (keyerInput) {
                 const std::set<std::string> standard = {"none", "rgb", "rgba", "alpha"};
                 for (const char* layer : {"none", "rgb", "rgba", "alpha"})
-                    if (ImGui::Selectable(layer, cur == layer)) choose(layer);
+                    if (preferenceSelectable(layer, cur == layer)) choose(layer);
                 if (ImGui::BeginMenu("Other layers")) {
                     std::set<std::string> layers;
                     for (const auto& layer : opts)
@@ -2307,12 +2308,12 @@ void knobBody(Ctx& c, const KnobDef& k) {
                     for (const char* layer : {"depth", "motion", "forward", "backward", "disparity", "disparityL",
                                               "disparityR", "mask", "rotopaint_mask", "mask_planartrack", "mask_splinewarp",
                                               "sample", "cutout", "deep"}) {
-                        if (ImGui::Selectable(layer, cur == layer)) choose(layer);
+                        if (preferenceSelectable(layer, cur == layer)) choose(layer);
                         layers.erase(layer);
                     }
                     if (!layers.empty()) ImGui::Separator();
                     for (const auto& layer : layers)
-                        if (ImGui::Selectable(layer.c_str(), cur == layer)) choose(layer);
+                        if (preferenceSelectable(layer.c_str(), cur == layer)) choose(layer);
                     ImGui::EndMenu();
                 }
                 if (ImGui::BeginMenu("Enter layer name")) {
@@ -2329,7 +2330,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
                 std::set<std::string> listed;
                 auto outputItem = [&](const std::string& channel) {
                     if (listed.insert(channel).second &&
-                        ImGui::Selectable((choiceLabel(channel) + "###" + channel).c_str(), channel == cur)) choose(channel);
+                        preferenceSelectable((choiceLabel(channel) + "###" + channel).c_str(), channel == cur)) choose(channel);
                 };
                 for (const char* channel : {"none", "R", "G", "B", "A", "depth.Z", "forward.u", "forward.v",
                                             "backward.u", "backward.v", "deep.front", "deep.back", "mask.a", "rotopaint_mask.a",
@@ -2352,7 +2353,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
                     if (ImGui::MenuItem(mode.c_str(), nullptr, mode == cur)) choose(mode);
             } else {
                 for (const auto& o : opts)
-                    if (ImGui::Selectable(optionLabel(o).c_str(), o == cur)) choose(o);
+                    if (preferenceSelectable(optionLabel(o).c_str(), o == cur)) choose(o);
             }
             ImGui::EndCombo();
         }
@@ -2413,7 +2414,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
             ImGui::SameLine(0,c.node->type=="Merge"?6.f:3.f);
             if(c.node->type=="Merge"?ImGui::Button("=",ImVec2(18,ImGui::GetFrameHeight())):ImGui::SmallButton("="))ImGui::OpenPopup("##channelOptions");
             if(ImGui::BeginPopup("##channelOptions")) {
-                for(const char* channel:{"none","A"})if(ImGui::Selectable(channel==std::string("A")?"Use rgba.alpha":"None")){
+                for(const char* channel:{"none","A"})if(preferenceSelectable(channel==std::string("A")?"Use rgba.alpha":"None")){
                     c.app.checkpoint();change(c,k.name,[value=std::string(channel)](json& j){j=value;});
                 }
                 ImGui::EndPopup();
@@ -2440,7 +2441,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
         }
         ImGui::SetNextItemWidth(std::min(avail - 150, 240.0f));
         if (kit::beginComboFlat("##fmt", curName.c_str(), ImGuiComboFlags_HeightLarge)) {
-            if (ImGui::Selectable(("root.format " + std::to_string(rf.width) + "x" + std::to_string(rf.height)).c_str(), root)) {
+            if (preferenceSelectable(("root.format " + std::to_string(rf.width) + "x" + std::to_string(rf.height)).c_str(), root)) {
                 c.app.checkpoint();
                 std::string name = c.node->name, key = k.name;
                 c.app.edit([name, key](Comp& comp) {
@@ -2453,7 +2454,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
             ImGui::Separator();
             for (auto& nf : namedFormats()) {
                 std::string l = nf.name + "  " + std::to_string(nf.w) + "x" + std::to_string(nf.h);
-                if (ImGui::Selectable(l.c_str(), !root && nf.w == w && nf.h == h)) {
+                if (preferenceSelectable(l.c_str(), !root && nf.w == w && nf.h == h)) {
                     c.app.checkpoint();
                     int nw = nf.w, nh = nf.h;
                     change(c, k.name, [nw, nh](json& j) { j = json::array({nw, nh}); });
@@ -2496,7 +2497,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
             ImGui::InputTextWithHint("##filter", "search fonts", filter, sizeof(filter));
             std::string f = filter;
             std::transform(f.begin(), f.end(), f.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
-            const auto& fonts = text::installedFonts();
+            const auto fonts = text::projectFonts(c.app.comp.get());
             if (fonts.empty()) ImGui::TextDisabled("no fonts found");
             ImGui::BeginChild("##fontrows", ImVec2(0, 320));
             const std::string curGeneric = std::filesystem::path(cur).generic_string();
@@ -2507,7 +2508,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
                     if (n.find(f) == std::string::npos) continue;
                 }
                 const bool sel = curGeneric == ft.path;
-                if (ImGui::Selectable((ft.name + "##" + ft.path).c_str(), sel)) {
+                if (preferenceSelectable((ft.name + "##" + ft.path).c_str(), sel)) {
                     const std::string path = ft.path, key = k.name;
                     c.app.checkpoint();
                     change(c, key, [path](json& j) { j = path; });
@@ -2880,7 +2881,7 @@ void userKnobManager(Ctx& c) {
         if (ImGui::BeginPopup("rm_knob")) {
             for (auto& d : defs) {
                 std::string nm = d.value("name", "");
-                if (ImGui::Selectable((d.value("label", nm) + "  (" + nm + ")").c_str())) {
+                if (preferenceSelectable((d.value("label", nm) + "  (" + nm + ")").c_str())) {
                     c.app.checkpoint();
                     std::string node = n->name;
                     c.app.edit([node, nm](Comp& comp) {
@@ -3555,7 +3556,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
                 } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
                     renaming.clear();
                 }
-            } else if (ImGui::Selectable(cd.name.c_str(), on, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(160, 0))) {
+            } else if (preferenceSelectable(cd.name.c_str(), on, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(160, 0))) {
                 n->ui["card"] = on && !ImGui::IsMouseDoubleClicked(0) ? json("") : json(cd.name);
                 c.app.selection = {n->name};
                 if (ImGui::IsMouseDoubleClicked(0)) {
@@ -3656,7 +3657,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
                     renaming = 0;
                 }
                 if (!ImGui::IsItemActive() && ImGui::IsMouseClicked(0) && !ImGui::IsItemHovered()) renaming = 0;
-            } else if (ImGui::Selectable(label.c_str(), o.id == sc.active, ImGuiSelectableFlags_AllowDoubleClick)) {
+            } else if (preferenceSelectable(label.c_str(), o.id == sc.active, ImGuiSelectableFlags_AllowDoubleClick)) {
                 if (ImGui::IsMouseDoubleClicked(0)) {
                     renaming = o.id;
                     std::snprintf(renameBuf, sizeof renameBuf, "%s", o.name.c_str());
@@ -3836,7 +3837,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
                     if (!isFrom)  // a new channel named after the source
                         if (!from[r].empty() && std::find(all.begin(), all.end(), from[r]) == all.end()) all.push_back(from[r]);
                     for (auto& o : all)
-                        if (ImGui::Selectable(o.empty() ? "none" : o.c_str(), o == cur)) {
+                        if (preferenceSelectable(o.empty() ? "none" : o.c_str(), o == cur)) {
                             auto f2 = from, t2 = to;
                             (isFrom ? f2 : t2)[r] = o;
                             if (isFrom && t2[r].empty()) t2[r] = o;
@@ -4289,7 +4290,7 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
                     const bool allowed=enabled(value);if(!allowed)ImGui::BeginDisabled();
                     const bool selected=label==preview;auto* d=ImGui::GetWindowDrawList();
                     ImGui::PushStyleColor(ImGuiCol_Header,IM_COL32(243,150,25,255));ImGui::PushStyleColor(ImGuiCol_HeaderHovered,IM_COL32(243,150,25,255));
-                    if(ImGui::Selectable("##option",selected,0,ImVec2(rowWidth,rowHeight)))choose(value);
+                    if(preferenceSelectable("##option",selected,0,ImVec2(rowWidth,rowHeight)))choose(value);
                     ImGui::PopStyleColor(2);
                     const auto p=ImGui::GetItemRectMin(),end=ImGui::GetItemRectMax();
                     const float centre=(p.y+end.y)*.5f,y=centre-boxSize*.5f,x=p.x+2;
@@ -4336,8 +4337,8 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
             }
             if(k.name=="views"){
                 kit::rowLabel("views");const auto p=ImGui::GetCursorScreenPos();auto* d=ImGui::GetWindowDrawList();const float w=std::max(80.f,ImGui::GetContentRegionAvail().x-22);
-                if(kit::beginCombo("##writeViews","",w)){if(ImGui::Selectable("main",true))set("views","main");ImGui::EndCombo();}
-                const auto size=ImGui::CalcTextSize("main");d->AddText(ImVec2(p.x+(w-size.x)*.5f,p.y+ImGui::GetStyle().FramePadding.y),theme().text,"main");ImGui::SameLine(0,3);if(ImGui::SmallButton("=##writeViews"))ImGui::OpenPopup("write_views_menu");if(ImGui::BeginPopup("write_views_menu")){if(ImGui::Selectable("Reset to main view"))set("views","main");ImGui::EndPopup();}return;
+                if(kit::beginCombo("##writeViews","",w)){if(preferenceSelectable("main",true))set("views","main");ImGui::EndCombo();}
+                const auto size=ImGui::CalcTextSize("main");d->AddText(ImVec2(p.x+(w-size.x)*.5f,p.y+ImGui::GetStyle().FramePadding.y),theme().text,"main");ImGui::SameLine(0,3);if(ImGui::SmallButton("=##writeViews"))ImGui::OpenPopup("write_views_menu");if(ImGui::BeginPopup("write_views_menu")){if(preferenceSelectable("Reset to main view"))set("views","main");ImGui::EndPopup();}return;
             }
             if(k.type==Knob::Choice){
                 ImGui::PushID(name);label(k);const auto raw=getString(c.node,k.name,k.def.is_string()?k.def.get<std::string>():"");
@@ -4531,7 +4532,7 @@ static void backdropControls(Ctx& c) {
     const std::string family = node->ui.value("note_font", families.empty() ? std::string("Roboto") : families.front());
     if (kit::beginCombo("##backdropFont", family.c_str(), std::min(150.0f, ImGui::GetContentRegionAvail().x))) {
         for (const auto& option : families)
-            if (ImGui::Selectable(option.c_str(), option == family)) setUi("note_font", option);
+            if (preferenceSelectable(option.c_str(), option == family)) setUi("note_font", option);
         ImGui::EndCombo();
     }
     auto styleToggle = [&](const char* label, const char* key) {
@@ -4581,8 +4582,8 @@ static void backdropControls(Ctx& c) {
     kit::rowLabel("Appearance");
     const bool outline = node->params.str("appearance", "fill") == "outline";
     if (kit::beginCombo("##backdropAppearance", outline ? "Outline" : "Fill", 100)) {
-        if (ImGui::Selectable("Fill", !outline)) setParam("appearance", "fill");
-        if (ImGui::Selectable("Outline", outline)) setParam("appearance", "outline");
+        if (preferenceSelectable("Fill", !outline)) setParam("appearance", "fill");
+        if (preferenceSelectable("Outline", outline)) setParam("appearance", "outline");
         ImGui::EndCombo();
     }
     ImGui::SameLine();
@@ -4636,7 +4637,7 @@ static void detailedNodeTab(Ctx& c) {
         ImGui::InputTextWithHint("##fontSearch", "Search installed fonts", search, sizeof search);
         auto lower = [](std::string text) { for(char& ch : text) ch=(char)std::tolower((unsigned char)ch); return text; };
         const std::string query = lower(search);
-        for(auto& f:nodeLabelFamilies())if((query.empty() || lower(f).find(query)!=std::string::npos) && ImGui::Selectable(f.c_str(),f==family))setUi("note_font",f);
+        for(auto& f:nodeLabelFamilies())if((query.empty() || lower(f).find(query)!=std::string::npos) && preferenceSelectable(f.c_str(),f==family))setUi("note_font",f);
         ImGui::EndCombo();
     }
     ImGui::SameLine();bool bold=n->ui.value("note_bold",false);
@@ -4803,19 +4804,24 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         bool enabled, reference=false, previousReference=false;
         float label=0;ImU32 muted=0;
         CompactMerge(bool on,bool ref,bool merge,bool write,bool blur):enabled(on),reference(ref){if(on){
-            label=kit::setLabelWidth(blur?66:merge?88:108);
+            label=kit::labelWidth();
             previousReference=kit::setReferenceFields(ref);
-            muted=theme().muted;if(ref)theme().muted=IM_COL32(220,220,220,255);
-            ImGui::PushFont(write?timelineReferenceFont():theme().regular,write?12.f:blur?13.f:ref?15.f:14.f);
+            muted=theme().muted;if(ref)theme().muted=preferenceColor("ui_label",IM_COL32(220,220,220,255));
+            const auto& appearance=prefs::runtime();
+            ImGui::PushFont(preferenceFont(appearance.value("ui_font",std::string("Verdana")),
+                (appearance.value("ui_font_bold",false)?1:0)+(appearance.value("ui_font_italic",false)?2:0)),
+                (write?12.f:ref?13.f:14.f)*appearance.value("ui_font_size",11.f)/11.f);
+            const float required=ImGui::CalcTextSize(blur?"channels":merge?"also merge":"(un)premult by").x+12;
+            kit::setLabelWidth(std::max((blur?66.f:merge?88.f:108.f)*appearance.value("ui_font_size",11.f)/11.f,required));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,write?ImVec2(3,3.5f):ref?ImVec2(3,2):ImVec2(3,1));
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ref?ImVec2(2,3):ImVec2(4,3));
             ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,0);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,ref?1.f:0.f);
-            ImGui::PushStyleColor(ImGuiCol_FrameBg,IM_COL32(58,58,58,255));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg,preferenceColor("ui_base",IM_COL32(58,58,58,255)));
         }}
         ~CompactMerge(){if(enabled){theme().muted=muted;kit::setReferenceFields(previousReference);kit::setLabelWidth(label);ImGui::PopStyleColor();ImGui::PopStyleVar(4);ImGui::PopFont();}}
     } compactMerge(n->type=="Blur" || n->type=="Merge" || n->type=="Grade" || (n->type=="ColorCorrect" || n->type=="Transform" || (n->type=="TransformMasked" || n->type=="Write")),n->type=="Blur" || n->type=="Merge" || n->type=="Grade" || (n->type=="ColorCorrect" || n->type=="Transform" || (n->type=="TransformMasked" || n->type=="Write")),n->type=="Merge",n->type=="Write",n->type=="Blur");
-    if(n->type=="Write")kit::setLabelWidth(124);
+    if(n->type=="Write")kit::setLabelWidth(std::max(124.f*prefs::runtime().value("ui_font_size",11.f)/11.f,ImGui::CalcTextSize("output transform").x+12));
     // the header: a card with the category colour as a strip down its left side, the name in
     // the medium weight, the type muted after it
     const ImU32 cc = categoryColor(categoryOf(n->type));
@@ -5099,7 +5105,7 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
                 ImGui::SetNextItemWidth(220);
                 if (kit::beginComboFlat("##addname", "add by name...")) {
                     for (auto& [nm, id] : names)
-                        if (ImGui::Selectable(nm.c_str())) {
+                        if (preferenceSelectable(nm.c_str())) {
                             app.checkpoint();
                             std::string node = n->name, entry = nm;
                             app.edit([node, entry](Comp& c) {

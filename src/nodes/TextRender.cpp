@@ -14,6 +14,7 @@
 #include <mutex>
 
 #include "../core/Platform.h"
+#include "../core/Comp.h"
 
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -28,12 +29,12 @@ struct Font {
     std::string path;
 };
 
-std::shared_ptr<const Font> loadFont(const std::string& want, std::string* used) {
+static std::shared_ptr<const Font> loadFontImpl(const std::string& want, std::string* used, bool system) {
     static std::mutex m;
     static std::map<std::string, std::shared_ptr<const Font>> cache;
     std::vector<std::string> tries;
     if (!want.empty()) tries.push_back(want);
-    for (const char* p : {"C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
+    if (system) for (const char* p : {"C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
                           "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
                           "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
                           "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"})
@@ -72,6 +73,8 @@ std::shared_ptr<const Font> loadFont(const std::string& want, std::string* used)
     }
     return nullptr;
 }
+
+std::shared_ptr<const Font> loadFont(const std::string& file, std::string* used) { return loadFontImpl(file, used, true); }
 
 namespace {
 
@@ -433,6 +436,54 @@ const std::vector<InstalledFont>& installedFonts() {
         });
     });
     return fonts;
+}
+
+namespace {
+std::mutex projectFontMutex;
+std::map<std::string, std::vector<InstalledFont>> projectFontCache;
+}
+void rescanProjectFonts() { std::lock_guard<std::mutex> lock(projectFontMutex); projectFontCache.clear(); }
+std::vector<InstalledFont> projectFonts(const Comp* comp) {
+    if (!comp) return installedFonts();
+    const auto& settings = comp->project.settings;
+    std::string folder;
+    if (settings.contains("font_path") && settings["font_path"].is_string()) folder = comp->resolvePath(settings["font_path"].get<std::string>());
+    const bool system = !settings.contains("system_fonts") || settings["system_fonts"] != false;
+    const std::string key = folder + (system ? "|system" : "|project");
+    std::lock_guard<std::mutex> lock(projectFontMutex);
+    if (auto it = projectFontCache.find(key); it != projectFontCache.end()) return it->second;
+    std::vector<InstalledFont> fonts;
+    std::set<std::string> seen;
+    if (!folder.empty()) {
+        std::error_code ec;
+        for (auto it = std::filesystem::recursive_directory_iterator(folder, std::filesystem::directory_options::skip_permission_denied, ec);
+             !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            std::string ext = it->path().extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+            if (ext != ".ttf" && ext != ".otf" && ext != ".ttc") continue;
+            std::string name = fontName(it->path());
+            if (name.empty()) name = it->path().stem().string();
+            if (seen.insert(name).second) fonts.push_back({name, it->path().generic_string()});
+        }
+    }
+    if (system) for (const auto& font : installedFonts()) if (seen.insert(font.name).second) fonts.push_back(font);
+    std::sort(fonts.begin(), fonts.end(), [](const InstalledFont& a, const InstalledFont& b) { return a.name < b.name; });
+    projectFontCache[key] = fonts;
+    return fonts;
+}
+std::shared_ptr<const Font> loadProjectFont(const Comp* comp, const std::string& file) {
+    if (!comp) return loadFont(file);
+    const bool system = !comp->project.settings.contains("system_fonts") || comp->project.settings["system_fonts"] != false;
+    std::string resolved = file.empty() ? "" : comp->resolvePath(file);
+    const auto folder = comp->project.settings.find("font_path");
+    if(system && (folder==comp->project.settings.end() || !folder->is_string() || folder->get<std::string>().empty())) return loadFont(resolved);
+    std::error_code ec;
+    if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec)) return loadFontImpl(resolved, nullptr, system);
+    for (const auto& font : projectFonts(comp))
+        if (file.empty() || font.name == file || std::filesystem::path(font.path).filename().string() == file)
+            return loadFontImpl(font.path, nullptr, system);
+    return loadFontImpl(resolved, nullptr, system);
 }
 
 }  // namespace strata::text

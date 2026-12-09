@@ -169,7 +169,7 @@ std::string blurChannelLabel(const std::string& channel) {
 }
 
 bool blurMenuOption(const std::string& text, bool selected) {
-    const bool clicked = ImGui::Selectable(("      " + text).c_str());
+    const bool clicked = preferenceSelectable(("      " + text).c_str());
     const ImVec2 p = ImGui::GetItemRectMin();
     const float size = 11, top = p.y + (ImGui::GetItemRectSize().y - size) * .5f;
     auto* draw = ImGui::GetWindowDrawList();

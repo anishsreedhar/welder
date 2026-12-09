@@ -27,6 +27,9 @@ class Comp;
 namespace strata::color {
 
 bool haveOCIO();
+struct BuiltinConfigInfo { std::string uri, label; bool recommended = false; };
+std::vector<BuiltinConfigInfo> builtinConfigs();
+std::string configVersion(const std::string& config);
 constexpr const char* kDefaultConfig = "ocio://studio-config-latest";
 constexpr const char* kLinearRec709 = "Linear Rec.709 (sRGB)";
 constexpr const char* kSrgbTexture = "sRGB Encoded Rec.709 (sRGB)";
@@ -41,6 +44,8 @@ std::string defaultIntegerSpace(const Comp* c);
 // Whether the config loads (error message otherwise).
 std::string configError(const std::string& config);
 std::string reloadConfig(const std::string& config);
+// Explicit project defaults override the existing per-format fallback only when set.
+std::string projectFileSpace(const Comp* c, const std::string& kind, const std::string& fallback);
 
 struct SpaceInfo {
     std::string name, family, description;
@@ -54,6 +59,8 @@ std::string defaultDisplay(const std::string& config);
 std::string defaultView(const std::string& config, const std::string& display);
 // A name / alias / role -> the colour space's real name ("" if unknown).
 std::string canonical(const std::string& config, const std::string& space);
+// Select a config and resolve defaults against its actual roles; preserve valid selections.
+void selectProjectConfig(Comp& comp, const std::string& config);
 
 // A CPU colour transform (thread-safe, cached).
 class Transform {

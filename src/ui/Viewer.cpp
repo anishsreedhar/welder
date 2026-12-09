@@ -163,7 +163,7 @@ void viewerZoomCombo(ViewerState& v) {
         std::snprintf(label, sizeof(label), "%g%%", percent);
         const float zoom = percent / 100.0f;
         const bool selected = v.zoom == zoom;
-        if (ImGui::Selectable(label, selected)) {
+        if (preferenceSelectable(label, selected)) {
             v.zoom = zoom;
             v.fitPending = false;
         }
@@ -183,7 +183,7 @@ void viewerResolutionCombo(ViewerState& v, const char* label) {
         char ratio[16];
         std::snprintf(ratio, sizeof(ratio), "1:%d", divisor);
         const bool selected = v.resolutionDivisor == divisor;
-        if (ImGui::Selectable(divisor == 0 ? "Auto" : ratio, selected)) v.resolutionDivisor = divisor;
+        if (preferenceSelectable(divisor == 0 ? "Auto" : ratio, selected)) v.resolutionDivisor = divisor;
         if (selected) ImGui::SetItemDefaultFocus();
     }
     ImGui::EndCombo();
@@ -314,6 +314,7 @@ std::shared_ptr<const color::GpuShader> viewerTransform(App& app) {
     if (!app.comp || !color::haveOCIO()) return nullptr;
     const auto& pr = app.comp->project;
     std::string cfg = color::configOf(app.comp.get());
+    if(cfg=="nuke-default")return nullptr;
     std::string d = pr.viewerDisplay.empty() ? color::defaultDisplay(cfg) : pr.viewerDisplay;
     std::string view = pr.viewerView.empty() ? color::defaultView(cfg, d) : pr.viewerView;
     if (view == "Raw") return nullptr;
@@ -341,12 +342,12 @@ void viewerProcessCombo(App& app) {
                 c.project.viewerView = vv;
             });
         };
-        if (ImGui::Selectable("Raw (linear)", view == "Raw")) set(d, "Raw");
+        if (preferenceSelectable("Raw (linear)", view == "Raw")) set(d, "Raw");
         for (auto& disp : color::displays(cfg)) {
             ImGui::SeparatorText(disp.c_str());
             ImGui::PushID(disp.c_str());
             for (auto& vv : color::views(cfg, disp))
-                if (vv != "Raw" && ImGui::Selectable(vv.c_str(), disp == d && vv == view)) set(disp, vv);
+                if (vv != "Raw" && preferenceSelectable(vv.c_str(), disp == d && vv == view)) set(disp, vv);
             ImGui::PopID();
         }
         ImGui::EndCombo();
@@ -436,7 +437,7 @@ void viewerInputProcess(App& app, Node* viewer) {
         ImGui::TextDisabled("Choose a node downstream of the Viewer input");
         for (const auto& n : app.comp->nodes) {
             if (n->group != viewer->group || n->type == "Viewer" || n->type == "Write") continue;
-            if (ImGui::Selectable(n->name.c_str(), n->name == process)) {
+            if (preferenceSelectable(n->name.c_str(), n->name == process)) {
                 app.setViewerParam(viewer->name, "input_process_node", n->name);
                 app.setViewerParam(viewer->name, "input_process", true);
             }
@@ -545,11 +546,11 @@ static void pipeCombos(App& app, Node* vn, int aPipe, int bPipe, ViewerState& v)
         std::string label = (isB ? "B  " : "A  ") + (cur < 0 ? std::string("-") : vn->input(App::pipeIndex(cur)) ? vn->input(App::pipeIndex(cur))->name : std::string("-"));
         ImGui::SetNextItemWidth(110);
         if (ImGui::BeginCombo(id, label.c_str(), ImGuiComboFlags_HeightLarge)) {
-            if (isB && ImGui::Selectable("none", cur < 0)) app.setViewerParam(vname, "b_pipe", -1);
+            if (isB && preferenceSelectable("none", cur < 0)) app.setViewerParam(vname, "b_pipe", -1);
             for (int k = 1; k <= 10; ++k) {
                 const int pipe = k % 10;
                 if (!vn->input(App::pipeIndex(pipe))) continue;
-                if (ImGui::Selectable(pipeLabel(vn, pipe).c_str(), cur == pipe)) {
+                if (preferenceSelectable(pipeLabel(vn, pipe).c_str(), cur == pipe)) {
                     if (isB) {
                         app.setViewerParam(vname, "b_pipe", pipe);
                         if (v.compare == "off") app.setViewerParam(vname, "compare", "wipe");
@@ -571,7 +572,7 @@ static void pipeCombos(App& app, Node* vn, int aPipe, int bPipe, ViewerState& v)
     ImGui::SetNextItemWidth(84);
     if (ImGui::BeginCombo("##cmpmode", cur == "off" ? "-" : cur == "above / below" ? "stack" : cur.c_str())) {
         for (const char* m : modes)
-            if (ImGui::Selectable(std::string(m) == "off" ? "-" : std::string(m) == "above / below" ? "stack" : m, cur == m)) {
+            if (preferenceSelectable(std::string(m) == "off" ? "-" : std::string(m) == "above / below" ? "stack" : m, cur == m)) {
                 app.setViewerParam(vname, "compare", m);
                 if (std::string(m) != "off" && bPipe < 0)  // no B yet: the next connected pipe
                     for (int step = 1; step < 10; ++step) {
@@ -582,7 +583,7 @@ static void pipeCombos(App& app, Node* vn, int aPipe, int bPipe, ViewerState& v)
                                v.compare == "above / below";
             }
         ImGui::Separator();
-        if (bPipe >= 0 && ImGui::Selectable("Swap A / B")) {
+        if (bPipe >= 0 && preferenceSelectable("Swap A / B")) {
             app.setViewerParam(vname, "a_pipe", bPipe);
             app.setViewerParam(vname, "b_pipe", aPipe);
         }
@@ -739,9 +740,9 @@ static void drawReferenceToolbar(App& app, UiState& ui, ViewerState& v, Node* vn
     ImGui::BeginChild("##viewerTop",ImVec2(0,ImGui::GetContentRegionAvail().x<1120?65:47),ImGuiChildFlags_None,ImGuiWindowFlags_HorizontalScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::SetNextItemWidth(64);
     if(ImGui::BeginCombo("##layer",v.layer.c_str())) {
-        for(const char* layer:{"none","rgb","rgba"}) if(ImGui::Selectable(layer,v.layer==layer)) {v.layer=layer;v.dirtyTexture=true;}
+        for(const char* layer:{"none","rgb","rgba"}) if(preferenceSelectable(layer,v.layer==layer)) {v.layer=layer;v.dirtyTexture=true;}
         ImGui::SeparatorText("other layers");
-        for(auto& layer:v.layers) if(layer!="rgba" && ImGui::Selectable(layer.c_str(),v.layer==layer)){v.layer=layer;v.dirtyTexture=true;}
+        for(auto& layer:v.layers) if(layer!="rgba" && preferenceSelectable(layer.c_str(),v.layer==layer)){v.layer=layer;v.dirtyTexture=true;}
         ImGui::EndCombo();
     }
     ImGui::SameLine(); ImGui::SetNextItemWidth(99);
@@ -749,21 +750,21 @@ static void drawReferenceToolbar(App& app, UiState& ui, ViewerState& v, Node* vn
     if(ImGui::BeginCombo("##alpha",alphaLabel.c_str())) {
         for(auto c:std::vector<std::string>{"R","G","B","A"}) {
             const std::string label=c=="R"?"rgba.red":c=="G"?"rgba.green":c=="B"?"rgba.blue":"rgba.alpha";
-            if(ImGui::Selectable(label.c_str(),v.alphaChannel==c)){v.alphaChannel=c;v.dirtyTexture=true;}
+            if(preferenceSelectable(label.c_str(),v.alphaChannel==c)){v.alphaChannel=c;v.dirtyTexture=true;}
         }
-        if(v.res.image) for(auto& c:v.res.image->channels) if(c.find('.')!=std::string::npos && ImGui::Selectable(c.c_str(),v.alphaChannel==c)){v.alphaChannel=c;v.dirtyTexture=true;}
+        if(v.res.image) for(auto& c:v.res.image->channels) if(c.find('.')!=std::string::npos && preferenceSelectable(c.c_str(),v.alphaChannel==c)){v.alphaChannel=c;v.dirtyTexture=true;}
         ImGui::EndCombo();
     }
     if(ImGui::IsItemHovered()) ImGui::SetTooltip("Channel used for alpha display and matte overlay");
     ImGui::SameLine(); ImGui::SetNextItemWidth(57);
     const char* names[]={"RGB","R","G","B","A","Y"};
-    if(ImGui::BeginCombo("##channels",names[v.channel])){for(int i=0;i<6;++i)if(ImGui::Selectable(names[i],v.channel==i))v.channel=i;ImGui::EndCombo();}
+    if(ImGui::BeginCombo("##channels",names[v.channel])){for(int i=0;i<6;++i)if(preferenceSelectable(names[i],v.channel==i))v.channel=i;ImGui::EndCombo();}
     ImGui::SameLine();
     viewerInputProcess(app,vn);
     ImGui::SameLine(); ImGui::SetNextItemWidth(76);
     const char* transfers[]={"sRGB","None","rec709","rec1886"};
     if(ImGui::BeginCombo("##transfer",transfers[v.displayTransfer])) {
-        for(int i=0;i<4;++i)if(ImGui::Selectable(transfers[i],v.displayTransfer==i))v.displayTransfer=i;
+        for(int i=0;i<4;++i)if(preferenceSelectable(transfers[i],v.displayTransfer==i))v.displayTransfer=i;
         if(color::haveOCIO()){ImGui::Separator();viewerProcessCombo(app);}
         ImGui::EndCombo();
     }
@@ -789,7 +790,7 @@ static void drawReferenceToolbar(App& app, UiState& ui, ViewerState& v, Node* vn
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Viewer zoom; double-click to fit (F)");
     ImGui::SameLine();ImGui::SetNextItemWidth(65);
     char r[12];std::snprintf(r,sizeof r,"1:%d",std::max(1,v.resolutionDivisor));
-    if(ImGui::BeginCombo("##res",r)){for(int i:{1,2,4,8,16,32}){char b[12];std::snprintf(b,sizeof b,"1:%d",i);if(ImGui::Selectable(b,v.resolutionDivisor==i)){v.resolutionDivisor=i;v.proxy=i>1;v.reqScale=0;}}ImGui::EndCombo();}
+    if(ImGui::BeginCombo("##res",r)){for(int i:{1,2,4,8,16,32}){char b[12];std::snprintf(b,sizeof b,"1:%d",i);if(preferenceSelectable(b,v.resolutionDivisor==i)){v.resolutionDivisor=i;v.proxy=i>1;v.reqScale=0;}}ImGui::EndCombo();}
     ImGui::SameLine();if(viewerToolIcon("settings",8,v.openSettings,"Viewer tools and display settings"))v.openSettings=true;
     ImGui::SetCursorPos(ImVec2(2,24));
     const float secondRowWidth = std::max(345.0f, visibleWidth);
@@ -809,7 +810,7 @@ static void drawReferenceToolbar(App& app, UiState& ui, ViewerState& v, Node* vn
         ImGui::EndPopup();
     }
     ImGui::SameLine();ImGui::SetNextItemWidth(54);
-    if(ImGui::BeginCombo("##dimension","2D")){if(ImGui::Selectable("2D",true)){}if(ImGui::Selectable("3D")&&active){ui.v3d.on=true;ui.v3d.force2D=false;}ImGui::EndCombo();}
+    if(ImGui::BeginCombo("##dimension","2D")){if(preferenceSelectable("2D",true)){}if(preferenceSelectable("3D")&&active){ui.v3d.on=true;ui.v3d.force2D=false;}ImGui::EndCombo();}
     ImGui::SameLine();
     ImGui::BeginDisabled(!vn);
     if(viewerToolIcon("pin",9,vn && vn->params.flag("lock_inputs",false),"Pin Viewer inputs: prevent number keys from replacing connected nodes") && vn)
@@ -979,7 +980,7 @@ static bool drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     ImGui::SetNextItemWidth(76);
     if (ImGui::BeginCombo("##layer", v.layer.c_str())) {
         for (auto& l : v.layers)
-            if (ImGui::Selectable(l.c_str(), l == v.layer)) {
+            if (preferenceSelectable(l.c_str(), l == v.layer)) {
                 v.layer = l;
                 v.dirtyTexture = true;
             }
@@ -990,13 +991,13 @@ static bool drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     ImGui::SetNextItemWidth(106);
     const std::string alphaLabel = v.alphaChannel.empty() ? v.layer + ".alpha" : v.alphaChannel;
     if (ImGui::BeginCombo("##alpha_channel", alphaLabel.c_str(), ImGuiComboFlags_HeightLarge)) {
-        if (ImGui::Selectable("Layer alpha", v.alphaChannel.empty())) {
+        if (preferenceSelectable("Layer alpha", v.alphaChannel.empty())) {
             v.alphaChannel.clear();
             v.dirtyTexture = true;
         }
         if (v.res.image)
             for (const auto& channel : v.res.image->channels)
-                if (ImGui::Selectable(channel.c_str(), channel == v.alphaChannel)) {
+                if (preferenceSelectable(channel.c_str(), channel == v.alphaChannel)) {
                     v.alphaChannel = channel;
                     v.dirtyTexture = true;
                 }

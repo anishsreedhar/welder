@@ -588,7 +588,7 @@ class CodeRainNode : public GenBase {
             auto it = cache.find(key);
             if (it != cache.end()) atlas = it->second;
             else {
-                auto font = text::loadFont(params.str("font", ""));
+                auto font = text::loadProjectFont(comp, params.str("font", ""));
                 const int n = atlas->cell;
                 for (char ch : chars) {
                     std::vector<float> cov((size_t)n * n, 0.0f);

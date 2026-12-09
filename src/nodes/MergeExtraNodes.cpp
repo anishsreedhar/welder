@@ -694,7 +694,7 @@ public:
         }
         const auto cs = cells(n, rows, cols, fm.width, fm.height, params.num("gap", a.frame, 0) * sc, true, false);
         const bool names = params.flag("showLayerNames", true);
-        auto font = names ? text::loadFont(params.str("font", "")) : nullptr;
+        auto font = names ? text::loadProjectFont(comp, params.str("font", "")) : nullptr;
         for (size_t i = 0; i < cs.size(); ++i) {
             Cell c = fitted(cs[i], sf.width, sf.height, true);
             Box cb((int)std::floor(c.x1), (int)std::floor(c.y1), (int)std::ceil(c.x2), (int)std::ceil(c.y2));

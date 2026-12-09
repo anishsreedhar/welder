@@ -327,7 +327,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
         ImGui::SetNextItemWidth(w);
         if (kit::beginComboFlat(id, cur.c_str())) {
             for (auto& o : opts)
-                if (ImGui::Selectable(o.c_str(), o == cur)) setParam(key, o);
+                if (preferenceSelectable(o.c_str(), o == cur)) setParam(key, o);
             ImGui::EndCombo();
         }
     };
@@ -436,7 +436,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
         ImGui::SetNextItemWidth(170);
         if (kit::beginComboFlat("##fb", preview)) {
             for (auto& f : fbs)
-                if (ImGui::Selectable(f.name, std::fabs(f.w - cur) < 1e-6)) setParam("haperture", f.w);
+                if (preferenceSelectable(f.name, std::fabs(f.w - cur) < 1e-6)) setParam("haperture", f.w);
             ImGui::EndCombo();
         }
         ImGui::SameLine();

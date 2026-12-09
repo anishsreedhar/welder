@@ -29,6 +29,7 @@ public:
     // Project settings (the classic Root node).
     struct Project {
         std::string name;
+        json settings = json::object();  // Extended Root controls, retained by save/undo/worker snapshots.
         bool lockRange = false;       // timeline edits don't change the frame range
         bool proxyMode = false;       // viewer renders at proxyScale (or lower)
         double proxyScale = 0.5;

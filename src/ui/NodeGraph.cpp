@@ -13,6 +13,7 @@
 #include <set>
 
 #include "core/Brand.h"
+#include "color/Color.h"
 #include "core/Crash.h"
 #include "App.h"
 #include "GL.h"
@@ -88,7 +89,7 @@ std::string nodeTitle(const Node* n) {
 }
 // The text under the name: the node's own subtitle, then its label's lines.
 std::string subtitle(const Node* n) {
-    std::string s = subtitleOnly(n);
+    std::string s = prefs::runtime().value("graph_autolabel",true)?subtitleOnly(n):std::string();
     std::string lab = n->ui.value("label", "");
     if (!lab.empty()) s += (s.empty() ? "" : "\n") + expandLabel(n, lab);
     return s;
@@ -279,6 +280,7 @@ ImVec2 size(const Node* n) {
 
 // The postage stamps' textures (RGBA8, display-encoded), per node.
 struct Stamp {
+    std::string transformKey;
     GLuint tex = 0;
     int w = 0, h = 0;
     uint64_t serial = 0;
@@ -289,16 +291,18 @@ std::map<std::string, Stamp> gStamps;
 const Stamp* stampFor(App& app, const Node* n) {
     auto t = app.thumbnail(n->name);
     Stamp& st = gStamps[n->name];
-    if (t && t->image && t->serial != st.serial) {
+    const std::string target = color::projectFileSpace(app.comp.get(), "thumbnail_space", color::kSrgbTexture);
+    const std::string transformKey = color::configOf(app.comp.get()) + "|" + color::workingOf(app.comp.get()) + "|" + target;
+    if (t && t->image && (t->serial != st.serial || st.transformKey != transformKey)) {
+        st.transformKey = transformKey;
+        std::string transformError;
+        auto transform = color::convert(color::configOf(app.comp.get()), color::workingOf(app.comp.get()), target, &transformError);
         st.serial = t->serial;
         const Image& im = *t->image;
         const int W = std::max(1, t->w), H = std::max(1, t->h);
         std::vector<unsigned char> px((size_t)W * H * 4, 0);
         const int R = im.ch("R"), G = im.ch("G"), B = im.ch("B");
-        auto enc = [](float v) {  // linear -> sRGB, for a picture of the image (not a colour-managed view)
-            v = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(std::max(v, 0.0f), 1.0f / 2.4f) - 0.055f;
-            return (unsigned char)std::clamp((int)std::lround(v * 255.0f), 0, 255);
-        };
+        auto enc = [](float value) { return (unsigned char)std::clamp((int)std::lround(value * 255.f), 0, 255); };
         for (int row = 0; row < H; ++row) {
             const int y = H - 1 - row;  // images are bottom row first
             for (int x = 0; x < W; ++x) {
@@ -307,9 +311,9 @@ const Stamp* stampFor(App& app, const Node* n) {
                 if (!im.bounds.contains(x, y)) continue;
                 const float* p = im.px(x, y);
                 const float r = R >= 0 ? p[R] : 0;
-                o[0] = enc(r);
-                o[1] = enc(G >= 0 ? p[G] : r);
-                o[2] = enc(B >= 0 ? p[B] : r);
+                float rgb[3]={r,G>=0?p[G]:r,B>=0?p[B]:r};
+                if(transform)transform->apply(rgb,1,3);
+                o[0]=enc(rgb[0]);o[1]=enc(rgb[1]);o[2]=enc(rgb[2]);
             }
         }
         if (!st.tex) glGenTextures(1, &st.tex);
@@ -337,21 +341,8 @@ ImU32 nodeColor(const Node* n) {
         auto c = n->params.vec<4>("tile_color", 0, {0.5, 0.5, 0.5, 1});
         return ImGui::ColorConvertFloat4ToU32(ImVec4((float)c[0], (float)c[1], (float)c[2], 1));
     }
-    const std::string category = categoryOf(n->type);
-    const auto& pref=prefs::runtime();
-    if(!pref.value("node_autocolor",true))return preferenceColor("node_other",theme().tile);
-    for(int pass=0;pass<2;++pass)for(const auto& row:pref["node_colors"]) {
-        const std::string match=row.value("match",std::string());std::istringstream words(match);std::string word;
-        while(words>>word)if(word==(pass==0?n->type:category)){auto c=row.value("color",json::array({.5,.5,.5,1.}));return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0],c[1],c[2],c[3]));}
-    }
-    if (n->type == "Viewer" || n->type == "Read") return IM_COL32(195, 195, 195, 255);
-    if (n->type == "Write") return IM_COL32(180, 190, 0, 255);
-    if (category == "Color") return IM_COL32(125, 158, 207, 255);
-    if (category == "Filter") return IM_COL32(204, 122, 66, 255);
-    if (category == "Transform") return IM_COL32(147, 99, 151, 255);
-    if (category == "Merge") return IM_COL32(78, 83, 190, 255);
-    if (category == "Channel") return IM_COL32(166, 53, 101, 255);
-    return categoryColor(category);
+    const auto c = prefs::nodeColor(prefs::runtime(), n->type, categoryOf(n->type));
+    return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0],c[1],c[2],c[3]));
 }
 
 // A Precomp's tabs (graph space): its title on top (input 1 enters its top; its bottom feeds the
@@ -1827,6 +1818,9 @@ static void frameNodes(App& app, UiState& ui, ImVec2 winSize) {
 // ------------------------------------------------------------------ panel
 
 void drawNodeGraph(App& app, UiState& ui) {
+    ImGui::PushFont(preferenceFont(app.preferences.value("graph_font",std::string("Verdana")),
+        (app.preferences.value("graph_bold",false)?1:0)+(app.preferences.value("graph_italic",false)?2:0)), ImGui::GetFontSize());
+    struct PopGraphFont { ~PopGraphFont() { ImGui::PopFont(); } } popGraphFont;
     kNodeW=app.preferences.value("tile_width",100.f);kNodeH=app.preferences.value("tile_height",22.f);kNodeHSub=kNodeH+12;
     kDot=12*app.preferences.value("dot_size",1.f);kStub=app.preferences.value("top_arrow_length",30.f);
     GraphState& g = ui.graph;
@@ -1873,7 +1867,7 @@ void drawNodeGraph(App& app, UiState& ui) {
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->PushClipRect(o, ImVec2(o.x + sz.x, o.y + sz.y), true);
-    dl->AddRectFilled(o, ImVec2(o.x + sz.x, o.y + sz.y), IM_COL32(50, 50, 50, 255));
+    dl->AddRectFilled(o,ImVec2(o.x+sz.x,o.y+sz.y),preferenceColor("graph_color",theme().canvas));
 
     auto S = [&](ImVec2 p) { return ImVec2(o.x + (p.x - g.pan.x) * g.zoom, o.y + (p.y - g.pan.y) * g.zoom); };
     auto G = [&](ImVec2 s) { return ImVec2(g.pan.x + (s.x - o.x) / g.zoom, g.pan.y + (s.y - o.y) / g.zoom); };
@@ -1888,14 +1882,16 @@ void drawNodeGraph(App& app, UiState& ui) {
     }
     // Grid: dots (a coarser step when zoomed out, so there are never too many)
     if (app.preferences.value("show_grid",theme().name != "graphite")) {
-        float step = std::max(1.f,app.preferences.value("grid_width",25.f)) * g.zoom;
+        float step = std::max(1.f,app.preferences.value("grid_width",110.f)) * g.zoom;
+        float stepY = std::max(1.f,app.preferences.value("grid_height",24.f)) * g.zoom;
         while (step < 14) step *= 2;
-        float sx = std::fmod(-g.pan.x * g.zoom, step), sy = std::fmod(-g.pan.y * g.zoom, step);
+        while (stepY < 14) stepY *= 2;
+        float sx = std::fmod(-g.pan.x * g.zoom, step), sy = std::fmod(-g.pan.y * g.zoom, stepY);
         if (sx < 0) sx += step;
-        if (sy < 0) sy += step;
+        if (sy < 0) sy += stepY;
         const ImU32 dot = theme().grid;
         const float r = std::max(0.8f, std::min(1.4f, 1.1f * g.zoom));
-        for (float y = sy; y < sz.y; y += step)
+        for (float y = sy; y < sz.y; y += stepY)
             for (float x = sx; x < sz.x; x += step) dl->AddRectFilled(ImVec2(o.x + x - r * 0.5f, o.y + y - r * 0.5f), ImVec2(o.x + x + r * 0.5f, o.y + y + r * 0.5f), dot);
     }
 
@@ -1999,7 +1995,7 @@ void drawNodeGraph(App& app, UiState& ui) {
     // Output grab point sits beyond the downward triangle, outside the node body.
     auto outPort = [&](const Node* n) {
         ImVec2 o = S(outputPoint(n));
-        return ImVec2(o.x, o.y + (n->type == "Dot" ? 0.0f : 14.0f * g.zoom));
+        return ImVec2(o.x, o.y + (n->type == "Dot" ? 0.0f : app.preferences.value("output_arrow_length",8.f)*std::max(.6f,g.zoom)+6.f*g.zoom));
     };
     auto outPortAt = [&](ImVec2 sp) -> Node* {
         // The node body is reserved for selection and movement, even when zoomed out.
@@ -2158,12 +2154,18 @@ void drawNodeGraph(App& app, UiState& ui) {
         for (size_t k = 0; k < n->knobInputs.size(); ++k) ids.push_back(Node::kKnobBase + (int)k);
         for (int i : ids) {
             const bool knob = Node::isKnobIndex(i);
+            if (knob && !app.preferences.value("link_arrows",true)) continue;
             ImVec2 dir;
             ImVec2 ip = inputPoint(n, i, &dir);
             Node* src = n->input(i);
             std::string label = n->inputName(i);
             bool isMask = label == "mask";
-            const ImU32 col = preferenceColor(dir.x<-.5f?"arrow_right":dir.x>.5f?"arrow_left":dir.y<0?"arrow_down":"arrow_up",IM_COL32(5,5,5,255));
+            auto pipeColor = [&](ImVec2 direction) {
+                if (knob) return preferenceColor("link_arrow", IM_COL32(180,180,180,255));
+                if (src && src->isDeep()) return preferenceColor("deep_arrow",IM_COL32(0,0,0,255));
+                return preferenceColor(direction.x<-.5f?"arrow_right":direction.x>.5f?"arrow_left":direction.y<0?"arrow_down":"arrow_up",IM_COL32(5,5,5,255));
+            };
+            ImU32 col = pipeColor(dir);
             if (g.drag == GraphState::Drag::FromInput && g.dragNode == n->name && g.dragInput == i) continue;
             Node* from = src && hiddenIn.count(src) ? hiddenIn[src] : src;  // on a collapsed backdrop: from the backdrop
             if (src && !vis(from)) src = nullptr;  // (connections across levels aren't drawn)
@@ -2188,6 +2190,8 @@ void drawNodeGraph(App& app, UiState& ui) {
                     const float len = std::max(1e-5f, std::hypot(dx, dy));
                     dir = ImVec2(dx / len, dy / len);
                 }
+                col = pipeColor(dir); // connected ports may face a different direction than their unused stub
+                if (app.selection.count(n->name)) col=preferenceColor("node_input_selected",col);
                 ImVec2 a = S(source), b = S(ip);
                 std::vector<ImVec2> pts = pipeRoute(a, b, dir, app.rightAnglePipes, kStub * g.zoom);
                 pipes.push_back({src, n, i, a, b, pts});
@@ -2201,6 +2205,7 @@ void drawNodeGraph(App& app, UiState& ui) {
                 const float gl = std::min(kStub * g.zoom, len * 0.8f);
                 ImVec2 grab(b.x - d.x / len * gl, b.y - d.y / len * gl);
                 handles.push_back({n, i, grab});
+                if (app.preferences.value("pick_arrow_heads",true)) handles.push_back({n,i,b});
                 float total = 0;
                 for (size_t k = 0; k + 1 < pts.size(); ++k) total += std::hypot(pts[k + 1].x - pts[k].x, pts[k + 1].y - pts[k].y);
                 const ImVec2 f(pts[1].x - a.x, pts[1].y - a.y);
@@ -2219,9 +2224,17 @@ void drawNodeGraph(App& app, UiState& ui) {
                 const float side = isMask ? 1.f : -1.f;
                 const float t = app.preferences.value("side_arrow_length",4.f)*1.5f * std::max(0.6f, g.zoom);
                 ImVec2 b = S(ip);
-                ImVec2 tip(b.x + side * g.zoom, b.y), back(b.x + side * t * 1.3f, b.y);
-                dl->AddTriangleFilled(tip, ImVec2(back.x, back.y - t * 0.75f), ImVec2(back.x, back.y + t * 0.75f), app.selection.count(n->name)?IM_COL32(255,190,92,255):IM_COL32(5,5,5,255));
-                handles.push_back({n, i, ImVec2(b.x + side * kStub * 0.6f * g.zoom, b.y)});
+                ImVec2 tip(b.x+side*g.zoom,b.y), back(b.x+side*t*1.3f,b.y);
+                const float available=std::max(0.f,side*(back.x-tip.x));
+                const float head=std::min(available,app.preferences.value("arrow_head_length",9.f)*std::max(.6f,g.zoom));
+                const float halfWidth=app.preferences.value("arrow_head_width",9.f)*.5f*std::max(.6f,g.zoom);
+                const ImU32 color=app.selection.count(n->name)?preferenceColor("node_input_selected",theme().accent):col;
+                if (available>0) {
+                    const ImVec2 headBack(tip.x+side*head,tip.y);
+                    dl->AddLine(back,headBack,color,std::max(.5f,app.preferences.value("arrow_width",2.f)*g.zoom));
+                    dl->AddTriangleFilled(tip,ImVec2(headBack.x,headBack.y-halfWidth),ImVec2(headBack.x,headBack.y+halfWidth),color);
+                }
+                handles.push_back({n,i,ImVec2(back.x+side*10.2f*g.zoom,b.y)});
             } else if (knob) {  // an exposed knob waiting for a value: a short stub in the Value colour, named
                 ImVec2 a = S(ImVec2(ip.x - kStub * 0.6f, ip.y)), b = S(ip);
                 const ImU32 vc = categoryColor("Value");
@@ -2247,7 +2260,7 @@ void drawNodeGraph(App& app, UiState& ui) {
                 float stub = isMask ? kStub * 0.6f : kStub;
                 ImVec2 end(ip.x + dir.x * stub, ip.y + dir.y * stub);
                 ImVec2 a = S(end), b = S(ip);
-                ImU32 sc = app.selection.count(n->name)?IM_COL32(255,190,92,255):IM_COL32(5,5,5,255);
+                ImU32 sc = app.selection.count(n->name)?preferenceColor("node_input_selected",theme().accent):col;
                 dl->AddLine(a, b, sc, std::max(.5f,app.preferences.value("arrow_width",2.f)*g.zoom));
                 arrow(b, a, sc);
                 handles.push_back({n, i, a});
@@ -2258,6 +2271,32 @@ void drawNodeGraph(App& app, UiState& ui) {
                     dl->AddText(font, fs * 0.85f, tp, IM_COL32(245, 190, 90, 255), label.c_str());
                 }
             }
+        }
+    }
+
+    for (auto& up : comp.nodes) {
+        auto* n=up.get(); if (!vis(n) || isAnnotation(n)) continue;
+        std::set<std::pair<std::string,bool>> dependencies;
+        std::function<void(const json&)> collect=[&](const json& value) {
+            if (params::isExpr(value)) {
+                const auto text=value["expr"].get<std::string>();
+                for (auto& candidate : comp.nodes) {
+                    size_t at=0;
+                    while ((at=text.find(candidate->name+".",at))!=std::string::npos) {
+                        if (!at || !(std::isalnum((unsigned char)text[at-1]) || text[at-1]=='_')) { dependencies.insert({candidate->name,false}); break; }
+                        ++at;
+                    }
+                }
+            } else if (value.is_array() || value.is_object()) for (auto& child:value) collect(child);
+        };
+        if (app.preferences.value("expression_arrows",true)) collect(n->params.data);
+        if (app.preferences.value("link_arrows",true)) for (const char* key : {"input_link","output_link"}) {
+            const auto source=n->params.str(key); if (!source.empty()) dependencies.insert({source,true});
+        }
+        for (const auto& [name,link]:dependencies) if (auto* source=comp.find(name); source && source!=n && vis(source)) {
+            const auto color=preferenceColor(link?"link_arrow":"expression_arrow",IM_COL32(128,255,128,255));
+            const auto a=S(facingPoint(source,pos(n))), b=S(facingPoint(n,pos(source)));
+            dashedPipe(a,b,color); arrow(b,a,color);
         }
     }
 
@@ -2409,6 +2448,17 @@ void drawNodeGraph(App& app, UiState& ui) {
                     ImGui::SetTooltip("%s", (n->name + ": " + problem).c_str());
             }
         }
+        if (app.preferences.value("graph_highlight_running",true) && n->renderingTiles.load(std::memory_order_relaxed)>0)
+            dl->AddRect(ImVec2(p0.x-2,p0.y-2),ImVec2(p1.x+2,p1.y+2),preferenceColor("node_selected",theme().accent),0.f,0,2.f);
+        if (app.preferences.value("bbox_warning",false) && !isAnnotation(n)) {
+            bool ready=false;
+            const auto info=app.nodeInfo(n->name,&ready);
+            const double ratio=1+app.preferences.value("bbox_threshold",10.)/100.;
+            if (ready && info.valid && (info.bbox.width()>info.format.width*ratio || info.bbox.height()>info.format.height*ratio)) {
+                dl->AddRect(ImVec2(p0.x-3,p0.y-3),ImVec2(p1.x+3,p1.y+3),preferenceColor("bbox_highlight",IM_COL32(255,0,0,255)),0.f,0,2.f);
+                dl->AddLine(p0,p1,preferenceColor("bbox_line",IM_COL32(0,0,0,255)),1);
+            }
+        }
         // postage stamp: the image, letterboxed in a dark inset at the top
         const float stampH = stampHeight(n) * g.zoom;
         const Stamp* stamp = stampH > 0 && g.zoom > 0.25f ? stampFor(app, n) : nullptr;
@@ -2432,6 +2482,11 @@ void drawNodeGraph(App& app, UiState& ui) {
             float cy = subtitle(n).empty() ? (ty0 + p1.y - ts.y) / 2 : ty0 + 3 * g.zoom;
             const ImU32 nameCol = textColor;
             const float nameX = (p0.x + p1.x - ts.x) / 2;
+            if (stampH>0) {
+                const auto alpha=(unsigned)std::lround(app.preferences.value("name_background",.6)*255);
+                dl->AddRectFilled(ImVec2(p0.x+g.zoom,ty0),ImVec2(p1.x-g.zoom,p1.y-g.zoom),theme().canvas);
+                dl->AddRectFilled(ImVec2(p0.x+g.zoom,ty0),ImVec2(p1.x-g.zoom,p1.y-g.zoom),(base & 0xffffff) | (alpha << 24));
+            }
             dl->AddText(font, fs, ImVec2(nameX, cy), nameCol, nodeTitle(n).c_str());
             std::string subAll = subtitle(n);
             float ly = cy + fs + 1;
@@ -2465,25 +2520,26 @@ void drawNodeGraph(App& app, UiState& ui) {
         if (n->type != "Viewer") {
             ImVec2 o = outPort(n);
             bool hot = n == hoverOut || (g.drag == GraphState::Drag::FromOutput && g.dragNode == n->name);
-            const float t = (hot ? 6.5f : 4.5f) * std::max(0.6f, g.zoom);
+            const float t = app.preferences.value("arrow_head_width",9.f)*.5f*(hot?1.4f:1.f)*std::max(.6f,g.zoom);
+            const float length = app.preferences.value("output_arrow_length",8.f)*std::max(.6f,g.zoom);
             const float top = p1.y + 1.5f * g.zoom;
-            const ImU32 oc = hot ? theme().accent : IM_COL32(5, 5, 5, 255);
-            dl->AddTriangleFilled(ImVec2(o.x - t, top), ImVec2(o.x + t, top), ImVec2(o.x, top + t * 1.1f), oc);
+            const ImU32 oc = hot ? theme().accent : preferenceColor("arrow_down",IM_COL32(5,5,5,255));
+            if (length>0) dl->AddTriangleFilled(ImVec2(o.x-t,top),ImVec2(o.x+t,top),ImVec2(o.x,top+length),oc);
         }
         // Animated (keyframes, shape keys, baked tracks or transforms): a little curve-and-key badge
         // on the node's top-left corner.
         if (!isAnnotation(n) && n->type != "Dot" && nodeAnimated(app, n)) {
-            const float b = std::max(11.0f, 14.0f * g.zoom);
+            const float b = std::max(11.0f, app.preferences.value("output_arrow_length",8.f)*std::max(.6f,g.zoom)+6.f*g.zoom);
             const ImVec2 c0(p0.x - b * 0.45f, p0.y - b * 0.45f), c1(c0.x + b, c0.y + b);
             dl->AddRectFilled(c0, c1, IM_COL32(28, 28, 30, 235), 3.0f);
-            dl->AddRect(c0, c1, themeAccent(230), 3.0f, 0, 1.0f);
+            dl->AddRect(c0, c1, preferenceColor("animated_color",theme().accent), 3.0f, 0, 1.0f);
             // an S-curve through two keys
             const float x0 = c0.x + b * 0.18f, x1 = c1.x - b * 0.18f, y0 = c1.y - b * 0.22f, y1 = c0.y + b * 0.22f;
             dl->AddBezierCubic(ImVec2(x0, y0), ImVec2(x0 + (x1 - x0) * 0.55f, y0), ImVec2(x1 - (x1 - x0) * 0.55f, y1), ImVec2(x1, y1),
-                               theme().accent, std::max(1.0f, b * 0.1f));
+                               preferenceColor("animated_color",theme().accent), std::max(1.0f, b * 0.1f));
             const float k = b * 0.13f;
             for (ImVec2 q : {ImVec2(x0, y0), ImVec2(x1, y1)})
-                dl->AddQuadFilled(ImVec2(q.x, q.y - k), ImVec2(q.x + k, q.y), ImVec2(q.x, q.y + k), ImVec2(q.x - k, q.y), IM_COL32(255, 220, 140, 255));
+                dl->AddQuadFilled(ImVec2(q.x, q.y - k), ImVec2(q.x + k, q.y), ImVec2(q.x, q.y + k), ImVec2(q.x - k, q.y), preferenceColor("keyframe_color",IM_COL32(255,220,140,255)));
             if (ImGui::IsMouseHoveringRect(c0, c1) && hovered) ImGui::SetTooltip("animated: this node has keyframes");
         }
     }
@@ -2495,11 +2551,15 @@ void drawNodeGraph(App& app, UiState& ui) {
     const Pipe* dotPipe = hovered && io.KeyCtrl && !io.KeyShift && g.drag == GraphState::Drag::None && !nodeAt(mouseG)
                               ? pipeAt(io.MousePos, 8.0f, nullptr, &dotAt)
                               : nullptr;
+    if (!dotPipe && hovered && !io.KeyShift && g.drag==GraphState::Drag::None && !nodeAt(mouseG) && app.preferences.value("pick_elbows",true))
+        for (const auto& pipe:pipes) for (size_t k=1;k+1<pipe.pts.size();++k)
+            if (std::hypot(pipe.pts[k].x-io.MousePos.x,pipe.pts[k].y-io.MousePos.y)<8) {dotPipe=&pipe;dotAt=pipe.pts[k];}
+
     if (dotPipe) {
         const float r = 5.5f;
         dl->AddQuadFilled(ImVec2(dotAt.x, dotAt.y - r), ImVec2(dotAt.x + r, dotAt.y), ImVec2(dotAt.x, dotAt.y + r),
-                          ImVec2(dotAt.x - r, dotAt.y), theme().accent);
-        ImGui::SetTooltip("Ctrl+drag: a Dot in this pipe");
+                          ImVec2(dotAt.x - r, dotAt.y), preferenceColor("elbow_color",theme().accent));
+        ImGui::SetTooltip("drag: create a Dot in this pipe");
     }
     if (hovered && io.MouseWheel != 0 && !popupOpen) {
         ImVec2 before = mouseG;
@@ -2848,6 +2908,16 @@ void drawNodeGraph(App& app, UiState& ui) {
                     ImVec2 centre(c0.x + sz2.x * g.zoom * 0.5f, c0.y + sz2.y * g.zoom * 0.5f);
                     ImVec2 at;
                     into = pipeAt(centre, std::max(10.0f, sz2.y * g.zoom * 0.6f), mover, &at);
+                    if (into && app.preferences.value("insert_near_middle",false)) {
+                        float total=0,along=0,best=FLT_MAX,nearest=0;
+                        for (size_t k=1;k<into->pts.size();++k) {
+                            const auto a=into->pts[k-1],b=into->pts[k]; ImVec2 q;
+                            const float length=std::hypot(b.x-a.x,b.y-a.y),distance=segDist(at,a,b,&q);
+                            if (distance<best) {best=distance;nearest=along+std::hypot(q.x-a.x,q.y-a.y);}
+                            along+=length;total+=length;
+                        }
+                        if (total<=0 || nearest<total*.35f || nearest>total*.65f) into=nullptr;
+                    }
                     if (into) {
                         dl->AddPolyline(into->pts.data(), (int)into->pts.size(), theme().accent, 0, 3.0f);
                         ImGui::SetTooltip("drop into %s -> %s", into->src->name.c_str(), into->dst->name.c_str());
@@ -2888,8 +2958,8 @@ void drawNodeGraph(App& app, UiState& ui) {
         case GraphState::Drag::Marquee: {
             ImVec2 a = g.dragStartScreen, b = io.MousePos;
             ImVec2 lo(std::min(a.x, b.x), std::min(a.y, b.y)), hi(std::max(a.x, b.x), std::max(a.y, b.y));
-            dl->AddRectFilled(lo, hi, themeAccent(30));
-            dl->AddRect(lo, hi, themeAccent(160));
+            dl->AddRectFilled(lo,hi,(preferenceColor("overlay_color",theme().accent)&0xffffff)|(30u<<24));
+            dl->AddRect(lo,hi,preferenceColor("overlay_color",theme().accent));
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 ImVec2 glo = G(lo), ghi = G(hi);
                 for (auto& n : comp.nodes) {
@@ -3137,7 +3207,7 @@ void drawNodeGraph(App& app, UiState& ui) {
         int shown = 0;
         for (int i = 0; i < (int)items.size() && shown < 14; ++i, ++shown) {
             bool selItem = i == g.searchSel;
-            if (ImGui::Selectable(items[i].label.c_str(), selItem) || (enter && selItem)) {
+            if (preferenceSelectable(items[i].label.c_str(), selItem) || (enter && selItem)) {
                 if (items[i].type == "@gizmo") createGizmo(app, ui, g.gizmos[items[i].params["index"].get<size_t>()]);
                 else createNode(app, ui, items[i].type, items[i].params);
                 ImGui::CloseCurrentPopup();
@@ -3163,7 +3233,7 @@ void drawNodeGraph(App& app, UiState& ui) {
         if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) g.searchSel = std::max(g.searchSel - 1, 0);
         g.searchSel = std::clamp(g.searchSel, 0, std::max(0, (int)hits.size() - 1));
         for (int i = 0; i < (int)hits.size() && i < 14; ++i)
-            if (ImGui::Selectable(hits[i].c_str(), i == g.searchSel) || (enter && i == g.searchSel)) {
+            if (preferenceSelectable(hits[i].c_str(), i == g.searchSel) || (enter && i == g.searchSel)) {
                 if (Node* hn = comp.find(hits[i])) g.level = hn->group;  // into its group
                 app.selection = {hits[i]};
                 frameNodes(app, ui, sz);

@@ -13,6 +13,7 @@
 
 #include "AudioPlayer.h"
 #include "Panels.h"
+#include "PreferenceSettings.h"
 #include "imgui_internal.h"
 #include "nodes/NodeUtils.h"
 
@@ -26,8 +27,9 @@ namespace {
 constexpr ImU32 kKey = IM_COL32(90, 170, 255, 255);
 constexpr ImU32 kCache = IM_COL32(80, 200, 110, 230);
 
-float rulerHeight() { return 36.f*theme().uiScale; }
-float smallFont() { return 10.f*theme().uiScale; }
+float fontRatio() { return prefs::runtime().value("ui_font_size",11.f)/11.f; }
+float rulerHeight() { return 36.f*theme().uiScale*std::max(1.f,fontRatio()); }
+float smallFont() { return 10.f*theme().uiScale*fontRatio(); }
 
 std::string timecode(int frame, double fps) {
     const int n = std::max(1, (int)std::lround(fps));
@@ -203,13 +205,13 @@ bool iconButton(const char* id, Icon ic, float w, bool on = false, const char* t
     const float h = ImGui::GetFrameHeight();
     if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
     const bool flat=std::string(id)=="##loop" || std::string(id)=="##rangeLock" || std::string(id)=="##cacheRange";
-    if(flat){ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);ImGui::PushStyleColor(ImGuiCol_Button,IM_COL32(50,50,50,255));}
+    if(flat){ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);ImGui::PushStyleColor(ImGuiCol_Button,preferenceColor("ui_background",IM_COL32(50,50,50,255)));}
     bool r = ImGui::Button(id, ImVec2(w, h));
     if(flat){ImGui::PopStyleColor();ImGui::PopStyleVar();}
     if (on) ImGui::PopStyleColor();
     ImRect rr(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     auto* d=ImGui::GetWindowDrawList();
-    if(!flat && !on){const bool hot=ImGui::IsItemHovered();const ImU32 top=hot?IM_COL32(95,95,95,255):IM_COL32(84,84,84,255),bottom=hot?IM_COL32(78,78,78,255):IM_COL32(70,70,70,255);d->AddRectFilledMultiColor(ImVec2(rr.Min.x+1,rr.Min.y+1),ImVec2(rr.Max.x-1,rr.Max.y-1),top,top,bottom,bottom);}
+    if(!flat && !on){const bool hot=ImGui::IsItemHovered();auto tint=[&](int amount){auto c=ImGui::ColorConvertU32ToFloat4(preferenceColor(hot?"ui_highlight":"ui_button",IM_COL32(65,65,65,255)));return ImGui::GetColorU32(ImVec4(std::clamp(c.x+amount/255.f,0.f,1.f),std::clamp(c.y+amount/255.f,0.f,1.f),std::clamp(c.z+amount/255.f,0.f,1.f),c.w));};const ImU32 top=tint(hot?12:19),bottom=tint(hot?0:5);d->AddRectFilledMultiColor(ImVec2(rr.Min.x+1,rr.Min.y+1),ImVec2(rr.Max.x-1,rr.Max.y-1),top,top,bottom,bottom);}
     drawIcon(d,rr,ic,on?kAccent:IM_COL32(150,150,150,255));
     if(std::string(id)=="##loop")d->AddTriangleFilled(ImVec2(rr.Max.x-5,rr.GetCenter().y+3),ImVec2(rr.Max.x-1,rr.GetCenter().y+3),ImVec2(rr.Max.x-3,rr.GetCenter().y+6),IM_COL32(145,145,145,255));
     if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
@@ -219,7 +221,7 @@ bool iconButton(const char* id, Icon ic, float w, bool on = false, const char* t
 // Compact, borderless menus with the small arrow in the reference strip.
 bool timelineCombo(const char* id,const char* preview,float width){
     const auto p=ImGui::GetCursorScreenPos();auto* d=ImGui::GetWindowDrawList();const float h=ImGui::GetFrameHeight();
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);ImGui::PushStyleColor(ImGuiCol_FrameBg,IM_COL32(50,50,50,255));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);ImGui::PushStyleColor(ImGuiCol_FrameBg,preferenceColor("ui_background",IM_COL32(50,50,50,255)));
     ImGui::SetNextItemWidth(width);const bool open=ImGui::BeginCombo(id,preview,ImGuiComboFlags_NoArrowButton);
     ImGui::PopStyleColor();ImGui::PopStyleVar();
     d->AddLine(ImVec2(p.x+width-1,p.y+2),ImVec2(p.x+width-1,p.y+h-2),IM_COL32(30,30,30,255));
@@ -289,7 +291,7 @@ std::vector<double> openKeys(App& app) {
 }  // namespace
 
 float timelineHeight() {
-    return std::round(76.f*theme().uiScale);
+    return std::round(76.f*theme().uiScale*std::max(1.f,fontRatio()));
 }
 
 // Called before the dockspace each frame: the timeline's node keeps its height when the
@@ -358,12 +360,12 @@ void drawTimeline(App& app, UiState& ui) {
     // floating: the same fixed height; under a maximized viewer: that plus its title bar
     const float H = timelineHeight();
     ImGui::SetNextWindowSizeConstraints(ImVec2(160, H), ImVec2(FLT_MAX, FLT_MAX));  // at least tall enough; taller when dragged
-    ImGui::PushFont(timelineReferenceFont(),11.f*theme().uiScale);
+    ImGui::PushFont(timelineReferenceFont(),11.f*theme().uiScale*fontRatio());
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(3,6.5f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(2,4));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,0);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg,IM_COL32(50,50,50,255));
-    ImGui::PushStyleColor(ImGuiCol_Text,IM_COL32(190,190,190,255));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg,preferenceColor("ui_background",IM_COL32(50,50,50,255)));
+    ImGui::PushStyleColor(ImGuiCol_Text,preferenceColor("ui_label",IM_COL32(190,190,190,255)));
     ImGui::PushStyleColor(ImGuiCol_Border,IM_COL32(31,31,31,255));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 4));
     ui.beginPanel("Timeline", ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -463,7 +465,7 @@ void drawTimeline(App& app, UiState& ui) {
         }
     };
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg,IM_COL32(58,58,58,255));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg,preferenceColor("ui_base",IM_COL32(58,58,58,255)));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(3,11));
     rangeField("##first", (int)std::floor(visA), true, origin.x);
     rangeField("##last", (int)std::ceil(visB), false, origin.x + W - fieldW - 16*theme().uiScale);
@@ -485,7 +487,7 @@ void drawTimeline(App& app, UiState& ui) {
     const float markTop = r0.y + sf + 3;           // the marker
     const float tickTop = tickBase - std::round(RH * 0.32f);
 
-    dl->AddRectFilled(r0, ImVec2(r0.x + rw, r1.y), IM_COL32(45, 45, 45, 255), 0);
+    dl->AddRectFilled(r0, ImVec2(r0.x + rw, r1.y), preferenceColor("ui_base",IM_COL32(45,45,45,255)),0);
     dl->AddRectFilled(r0,ImVec2(r0.x+rw,r0.y+3),IM_COL32(100,100,100,255));
     // outside in/out: darker; in/out: orange brackets
     if (marked) {
@@ -497,9 +499,9 @@ void drawTimeline(App& app, UiState& ui) {
             const double e = isIn ? a : b;
             if (e < first || e > last) continue;
             const float x = xOf(e), d = isIn ? 5.0f : -5.0f;
-            dl->AddLine(ImVec2(x, markTop + 2), ImVec2(x, tickBase), kAccent, 2);
-            dl->AddLine(ImVec2(x, tickBase), ImVec2(x + d, tickBase), kAccent, 2);
-            dl->AddLine(ImVec2(x, markTop + 2), ImVec2(x + d, markTop + 2), kAccent, 2);
+            dl->AddLine(ImVec2(x, markTop + 2), ImVec2(x, tickBase), preferenceColor("inout_color",kAccent), 2);
+            dl->AddLine(ImVec2(x, tickBase), ImVec2(x + d, tickBase), preferenceColor("inout_color",kAccent), 2);
+            dl->AddLine(ImVec2(x, markTop + 2), ImVec2(x + d, markTop + 2), preferenceColor("inout_color",kAccent), 2);
         }
     }
     // the comp's sound track (Project Settings > Audio): its waveform behind the ticks
@@ -535,7 +537,7 @@ void drawTimeline(App& app, UiState& ui) {
     const float labelW = ImGui::CalcTextSize(label(last).c_str()).x * sf / ImGui::GetFontSize();
     const int major = std::max(minor, niceStep((labelW * 2 + 30) / std::max(1e-6f, ppf)));  // roomy, as is standard
     const int mid = major % 5 == 0 && major / 5 >= minor && (major / 5) % minor == 0 ? major / 5 : (major % 2 == 0 && major / 2 >= minor ? major / 2 : major);
-    const ImU32 tickCol = IM_COL32(175, 175, 175, 255), labelCol = IM_COL32(205, 205, 205, 255);
+    const ImU32 tickCol = IM_COL32(175, 175, 175, 255), labelCol = preferenceColor("ui_label",IM_COL32(205,205,205,255));
     auto floorTo = [](int v, int s) { return (int64_t)std::floor((double)v / s) * s; };
     for (int64_t fr = floorTo(first, minor); fr <= last; fr += minor) {
         if (fr < first) continue;
@@ -563,7 +565,7 @@ void drawTimeline(App& app, UiState& ui) {
     for (double k : keys)
         if (k >= first && k <= last) {
             const float x = std::round(xOf(k));
-            dl->AddRectFilled(ImVec2(x - 1, tickTop), ImVec2(x + 1, tickBase), kKey);
+            dl->AddRectFilled(ImVec2(x - 1, tickTop), ImVec2(x+1,tickBase),preferenceColor("keyframe_color",kKey));
         }
 
     // scrubbing
@@ -621,19 +623,19 @@ void drawTimeline(App& app, UiState& ui) {
     if (hov && !active) {  // where a click would go
         int hf = std::clamp(frameAt(ImGui::GetIO().MousePos.x), first, last);
         const float x = std::round(xOf(hf)) + 0.5f;
-        dl->AddLine(ImVec2(x, markTop), ImVec2(x, tickBase), preferenceColor("keyframe_color",IM_COL32(255,255,255,70)), 1);
+        dl->AddLine(ImVec2(x, markTop), ImVec2(x, tickBase), IM_COL32(255,255,255,70), 1);
         if (hf != f) ImGui::SetTooltip("%s", label(hf).c_str());
     }
     // the current frame: a marker above the ruler with its number, and a line through the ticks
     if (f >= first && f <= last) {
         const float x = std::round(xOf(f)) + 0.5f;
         const float ms = std::round(sf * 0.45f);
-        dl->AddTriangleFilled(ImVec2(x - ms, markTop), ImVec2(x + ms, markTop), ImVec2(x, markTop + ms * 1.3f), kAccent);
-        dl->AddLine(ImVec2(x, markTop + ms), ImVec2(x, tickBase), kAccent, 1.f);
+        dl->AddTriangleFilled(ImVec2(x - ms, markTop), ImVec2(x + ms, markTop), ImVec2(x, markTop + ms * 1.3f), preferenceColor("playhead_color",kAccent));
+        dl->AddLine(ImVec2(x, markTop + ms), ImVec2(x, tickBase), preferenceColor("playhead_color",kAccent), 1.f);
         std::string s = label(f);
         float tw = font->CalcTextSizeA(sf, FLT_MAX, 0, s.c_str()).x;
         float tx = std::clamp(x - tw * 0.5f, r0.x + 1, std::max(r0.x + 1, r0.x + rw - tw - 1));
-        dl->AddText(font, sf, ImVec2(tx, curTop), kAccent, s.c_str());
+        dl->AddText(font, sf, ImVec2(tx, curTop), preferenceColor("playhead_color",kAccent), s.c_str());
     }
 
     // ---------------------------------------------------------- row 2
@@ -687,7 +689,7 @@ void drawTimeline(App& app, UiState& ui) {
             for (double r : {12.0, 15.0, 23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94, 60.0}) {
                 char b[16];
                 std::snprintf(b, sizeof b, "%g", r);
-                if (ImGui::Selectable(b, std::fabs(c.fps - r) < 1e-3)) {
+                if (preferenceSelectable(b, std::fabs(c.fps - r) < 1e-3)) {
                     app.checkpoint();
                     app.edit([r](Comp& cc) { cc.fps = r; });
                 }
@@ -702,8 +704,8 @@ void drawTimeline(App& app, UiState& ui) {
             ImGui::SameLine(0, gap);
             ImGui::SetNextItemWidth(tfW);
             if (timelineCombo("##tf","TF",tfW)) {
-                if (ImGui::Selectable("Frame", ui.timeFormat == 0)) ui.timeFormat = 0;
-                if (ImGui::Selectable("Timecode", ui.timeFormat == 1)) ui.timeFormat = 1;
+                if (preferenceSelectable("Frame", ui.timeFormat == 0)) ui.timeFormat = 0;
+                if (preferenceSelectable("Timecode", ui.timeFormat == 1)) ui.timeFormat = 1;
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("time format: frame numbers or timecode");
@@ -712,7 +714,7 @@ void drawTimeline(App& app, UiState& ui) {
         ImGui::SameLine(0, gap);
         ImGui::SetNextItemWidth(modeW);
         int m = mode;
-        if(timelineCombo("##rangemode",rangeLabels[m],modeW)){for(int i=0;i<3;++i)if(ImGui::Selectable(rangeLabels[i],i==m))chooseSource(i);ImGui::EndCombo();}
+        if(timelineCombo("##rangemode",rangeLabels[m],modeW)){for(int i=0;i<3;++i)if(preferenceSelectable(rangeLabels[i],i==m))chooseSource(i);ImGui::EndCombo();}
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Global: the project frame range\nInput: the frame range of the viewed node's input (its Read nodes)\n"
                               "Custom: a range of your own; doesn't change the project");
@@ -729,7 +731,7 @@ void drawTimeline(App& app, UiState& ui) {
     if (show.loop) {
         static const Icon kLoop[] = {Icon::Repeat, Icon::Bounce, Icon::Once, Icon::Once};
         if(iconButton("##loop",kLoop[ui.playMode],24*theme().uiScale,false,kPlayback[ui.playMode]))ImGui::OpenPopup("timeline_play_mode");
-        if(ImGui::BeginPopup("timeline_play_mode")){for(int mode=0;mode<4;++mode)if(ImGui::Selectable(kPlayback[mode],ui.playMode==mode))setPlayMode(mode);ImGui::EndPopup();}
+        if(ImGui::BeginPopup("timeline_play_mode")){for(int mode=0;mode<4;++mode)if(preferenceSelectable(kPlayback[mode],ui.playMode==mode))setPlayMode(mode);ImGui::EndPopup();}
         next(6);
     }
     auto setInOut = [&](bool in) { toggleInOut(app, in); };  // (as the I / O keys)
@@ -762,7 +764,7 @@ void drawTimeline(App& app, UiState& ui) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kAccent));
     int nf = f;
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg,IM_COL32(58,58,58,255));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg,preferenceColor("ui_base",IM_COL32(58,58,58,255)));
     if (frameEntry("##frame", f, tc, c.fps, nf)) setFrame(nf);
     ImGui::PopStyleColor();ImGui::PopStyleVar();
     ImGui::PopStyleColor();
@@ -820,7 +822,7 @@ void drawTimeline(App& app, UiState& ui) {
         char cnt[32];
         std::snprintf(cnt, sizeof cnt, "%lld", (long long)visB - (long long)visA + 1);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);
-        ImGui::PushStyleColor(ImGuiCol_FrameBg,IM_COL32(58,58,58,255));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg,preferenceColor("ui_base",IM_COL32(58,58,58,255)));
         ImGui::BeginDisabled();
         int durationValue=(int)((long long)visB-visA+1),ignored=durationValue;
         frameEntry("##count",durationValue,false,c.fps,ignored);

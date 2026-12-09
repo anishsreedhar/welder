@@ -604,6 +604,10 @@ void drawPreferences(App& app, UiState& ui);
 ImFont* preferenceFont(const std::string& family,int style=0);
 void applyPreferenceTheme(const App& app);
 ImU32 preferenceColor(const char* key,ImU32 fallback);
+// ImGui has one foreground for both normal and selected rows; honor the
+// Preferences Highlighted Text role consistently in editor lists and menus.
+bool preferenceSelectable(const char* label,bool selected=false,ImGuiSelectableFlags flags=0,const ImVec2& size=ImVec2(0,0));
+bool preferenceSelectable(const char* label,bool* selected,ImGuiSelectableFlags flags=0,const ImVec2& size=ImVec2(0,0));
 // Saved workspaces (#103): six slots, switched with Shift+F1-F6. Slot 1 is "Compositing", the default
 // layout until a layout is saved over it. Each is a layout .ini in <config>/workspaces.
 constexpr int kWorkspaceSlots = 6;

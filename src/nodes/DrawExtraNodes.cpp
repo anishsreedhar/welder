@@ -131,7 +131,7 @@ public:
         return Node::timeDependent() || m.find('[') != std::string::npos;
     }
     bool layout(Engine& e, double f, text::Layout& L, text::Xf& X, std::string& msg, std::shared_ptr<const text::Font>& font) const {
-        font = text::loadFont(comp ? comp->resolvePath(params.str("font", "")) : params.str("font", ""));
+        font = text::loadProjectFont(comp, params.str("font", ""));
         if (!font) return false;
         const double sc = e.scale();
         Format fm = comp ? comp->format : Format();

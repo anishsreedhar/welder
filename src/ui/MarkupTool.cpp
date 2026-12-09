@@ -749,7 +749,7 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
             if (t.size() > 24) t = t.substr(0, 24) + "...";
             label += "  \"" + t + "\"";
         }
-        if (ImGui::Selectable(label.c_str(), gM.sel == i)) {
+        if (preferenceSelectable(label.c_str(), gM.sel == i)) {
             gM.sel = i;
             brushFromItem(it);
         }
@@ -888,7 +888,7 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
     ImGui::SetNextItemWidth(120);
     if (kit::beginComboFlat("##scale", scale.c_str())) {
         for (const char* o : kScales)
-            if (ImGui::Selectable(o, scale == o)) {
+            if (preferenceSelectable(o, scale == o)) {
                 s["scale"] = o;
                 setSaveSettings(app, n, s);
             }
@@ -905,7 +905,7 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
     ImGui::SetNextItemWidth(120);
     if (kit::beginComboFlat("##type", type.c_str())) {
         for (const char* o : kTypes)
-            if (ImGui::Selectable(o, type == o)) {
+            if (preferenceSelectable(o, type == o)) {
                 s["type"] = o;
                 s["file"] = withExt(file, o);
                 setSaveSettings(app, n, s);

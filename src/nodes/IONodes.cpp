@@ -30,6 +30,24 @@ namespace strata {
 
 namespace {
 
+// Inspect integer sample depth without decoding a plate solely to choose a color default.
+bool integer16File(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    unsigned char h[26]{}; in.read(reinterpret_cast<char*>(h), sizeof(h));
+    if(in.gcount()>=25 && h[0]==137 && h[1]=='P' && h[2]=='N' && h[3]=='G') return h[24]==16;
+    const bool le=h[0]=='I'&&h[1]=='I', be=h[0]=='M'&&h[1]=='M';
+    if(!le&&!be) return false;
+    auto u16=[&](const unsigned char* p){return le?(unsigned(p[0])|(unsigned(p[1])<<8)):(unsigned(p[1])|(unsigned(p[0])<<8));};
+    auto u32=[&](const unsigned char* p){return le?(unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24)):(unsigned(p[3])|(unsigned(p[2])<<8)|(unsigned(p[1])<<16)|(unsigned(p[0])<<24));};
+    if(u16(h+2)!=42)return false;
+    in.clear();in.seekg(u32(h+4));unsigned char count[2]{};if(!in.read(reinterpret_cast<char*>(count),2))return false;
+    const unsigned entries=u16(count);
+    for(unsigned i=0;i<entries;++i){unsigned char entry[12]{};if(!in.read(reinterpret_cast<char*>(entry),12))return false;
+        if(u16(entry)==258 && u16(entry+2)==3){unsigned n=u32(entry+4);if(n==0)return false;if(n<=2)return u16(entry+8)==16;
+            in.seekg(u32(entry+8));unsigned char bits[2]{};return in.read(reinterpret_cast<char*>(bits),2)&&u16(bits)==16;}}
+    return false;
+}
+
 // Decoded files a Read keeps (playback reads ahead; a final render needs one or two): 5% of
 // RAM, at most 3 GB. A 4.6K float frame is ~230 MB, so a small machine keeps a few.
 size_t fileCacheBytes() {
@@ -146,9 +164,11 @@ public:
         if ((params.flag("raw",false) && !params.flag("aces_compliant",false))) return "";
         std::string cs = params.flag("aces_compliant",false)?"ACES2065-1":params.str("colorspace", "default");
         if(cs=="default"){
-            cs=isFloatFile(p)?color::workingOf(comp):color::defaultIntegerSpace(comp);
+            cs=isFloatFile(p)?color::projectFileSpace(comp,"float_space",color::workingOf(comp)):color::defaultIntegerSpace(comp);
+            if(!isFloatFile(p) && comp && comp->project.settings.contains("integer16_space") && integer16File(p))
+                cs=color::projectFileSpace(comp,"integer16_space",cs);
             if(movie::isMoviePath(p)){const auto transfer=movie::probe(p).transfer;if(!transfer.empty())cs=transfer;}
-            else{std::string ext=std::filesystem::path(p).extension().string();for(char& c:ext)c=(char)std::tolower((unsigned char)c);if(ext==".cin")cs="Cineon";else if(ext==".dpx"){std::ifstream f(p,std::ios::binary);f.seekg(801);char transfer=0;if(f.get(transfer)){if(transfer==1 || transfer==3)cs="Cineon";else if(transfer==2)cs="linear";else if(transfer==6)cs="rec709";}}}
+            else{std::string ext=std::filesystem::path(p).extension().string();for(char& c:ext)c=(char)std::tolower((unsigned char)c);if(ext==".cin")cs=color::projectFileSpace(comp,"log_space","Cineon");else if(ext==".dpx"){std::ifstream f(p,std::ios::binary);f.seekg(801);char transfer=0;if(f.get(transfer)){if(transfer==1 || transfer==3)cs="Cineon";else if(transfer==2)cs="linear";else if(transfer==6)cs="rec709";}cs=color::projectFileSpace(comp,"log_space",cs);}}
         }
         if (cs == color::workingOf(comp)) return isFloatFile(p) ? "" : cs;
         return cs;
@@ -897,7 +917,7 @@ public:
             std::string working = color::workingOf(comp);
             if(cs=="default"){
                 std::string ext=std::filesystem::path(p).extension().string();for(char& c:ext)c=(char)std::tolower((unsigned char)c);
-                cs=fl?working:movie::isMoviePath(p)?"Gamma2.2":ext==".dpx" || ext==".cin"?"Cineon":color::defaultIntegerSpace(comp);
+                cs=fl?color::projectFileSpace(comp,"float_space",working):movie::isMoviePath(p)?"Gamma2.2":(ext==".dpx" || ext==".cin")?color::projectFileSpace(comp,"log_space","Cineon"):(o.bitDepth>0?o.bitDepth:defaultBitDepth(p))>8?color::projectFileSpace(comp,"integer16_space",color::defaultIntegerSpace(comp)):color::defaultIntegerSpace(comp);
                 if(ext==".dpx" && params.str("dpx_transfer","auto")=="auto")o.dpxTransfer=1;
             }
             if(o.aces)cs="ACES2065-1";

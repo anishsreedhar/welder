@@ -193,7 +193,7 @@ target_compile_definitions(strata_core PUBLIC WELDER_GITHUB_REPO="${WELDER_GITHU
 set(WELDER_DISPLAY_VERSION "${WELDER_VERSION_FULL}")
 set(WELDER_FILE_BUILD 0)
 if(WELDER_GITHUB_REPO STREQUAL "anishsreedhar/welder")
-  set(WELDER_PFX_BUILD "003" CACHE STRING "PFX package build number")
+  set(WELDER_PFX_BUILD "001" CACHE STRING "PFX package build number")
   string(LENGTH "${WELDER_PFX_BUILD}" _pfx_build_digits)
   if(NOT WELDER_PFX_BUILD MATCHES "^[0-9]+$" OR _pfx_build_digits GREATER 9)
     message(FATAL_ERROR "WELDER_PFX_BUILD must contain a numeric build number of up to nine digits")

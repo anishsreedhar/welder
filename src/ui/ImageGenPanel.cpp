@@ -406,7 +406,7 @@ void contactSheet(App& app, UiState& ui, ImageGenNode& g, const RunState& rs) {
                     char b[96];
                     std::snprintf(b, sizeof(b), "%s  (%d take%s, seed %u)##%d", i == 0 ? "latest run" : ("run -" + std::to_string(i)).c_str(),
                                   (int)ts.size(), ts.size() == 1 ? "" : "s", ts.front().seed, i);
-                    if (ImGui::Selectable(b, hist[i] == res)) selectTake(app, g.name, hist[i], 0);
+                    if (preferenceSelectable(b, hist[i] == res)) selectTake(app, g.name, hist[i], 0);
                     if (ImGui::IsItemHovered() && ts.front().meta.contains("prompt"))
                         ImGui::SetTooltip("%s", ts.front().meta.value("prompt", std::string()).c_str());
                 }
@@ -575,7 +575,7 @@ void modeMenu(App& app, ImageGenNode& g) {
     if (kit::beginCombo("##mode", cur == "Auto" ? autoLabel.c_str() : cur.c_str(), std::min(220.0f, ImGui::GetContentRegionAvail().x))) {
         for (const char* m : {"Auto", "Txt2Img", "Img2Img", "Inpaint"}) {
             std::string label = std::string(m) == "Auto" ? autoLabel : m;
-            if (ImGui::Selectable(label.c_str(), cur == m) && cur != m) {
+            if (preferenceSelectable(label.c_str(), cur == m) && cur != m) {
                 std::string v = m;
                 editGen(app, g.name, [v](ImageGenNode& n, Comp&) { n.params.data["mode"] = v; });
             }
@@ -649,7 +649,7 @@ void loraStack(App& app, Node& g) {
                 if (missing) ImGui::PopStyleColor();
                 if (choices.empty()) ImGui::TextDisabled("no .safetensors in the LoRAs folder");
                 for (auto& f : choices)
-                    if (ImGui::Selectable(f.c_str(), f == r.file)) {
+                    if (preferenceSelectable(f.c_str(), f == r.file)) {
                         r.file = f;
                         changed = gesture = true;
                     }

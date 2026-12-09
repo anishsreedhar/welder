@@ -9,6 +9,8 @@
 
 #include "../core/Image.h"
 
+namespace strata { class Comp; }
+
 namespace strata::text {
 
 struct Font;
@@ -23,6 +25,9 @@ struct InstalledFont {
     std::string name, path;
 };
 const std::vector<InstalledFont>& installedFonts();
+std::vector<InstalledFont> projectFonts(const Comp* comp);
+void rescanProjectFonts();
+std::shared_ptr<const Font> loadProjectFont(const Comp* comp, const std::string& file);
 
 struct Layout {
     double size = 100;          // the em, in layout pixels
