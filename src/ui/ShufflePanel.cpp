@@ -254,7 +254,7 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         ImGui::SetNextItemWidth(std::min(220.0f, ImGui::GetContentRegionAvail().x));
         if (kit::beginComboFlat("##solo", "pick a channel...")) {
             auto item = [&](const std::string& src, const std::string& label) {
-                if (ImGui::Selectable(label.c_str())) {
+                if (preferenceSelectable(label.c_str())) {
                     Mapping m;
                     for (const char* o : {"R", "G", "B", "A"}) m.emplace_back(o, src);
                     for (auto& e : map)
@@ -272,7 +272,7 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
             for (auto& c : byLayer(chB)) item(c, displayName(c));
             for (auto& c : byLayer(chA)) item("in2:" + c, "A: " + displayName(c));
             ImGui::Separator();
-            if (ImGui::Selectable("reset (straight through)")) {
+            if (preferenceSelectable("reset (straight through)")) {
                 editNode([](Node* nd) {
                     nd->params.data["mapping"] = json::array();
                     nd->params.data["in1"] = "rgba";
@@ -322,7 +322,7 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
             std::vector<std::string> ls = layersIn(rowCh);
             ls.insert(ls.begin(), "none");
             for (auto& l : ls)
-                if (ImGui::Selectable(l.c_str(), l == rowIn[k])) {
+                if (preferenceSelectable(l.c_str(), l == rowIn[k])) {
                     std::string in[2] = {rowIn[0], rowIn[1]}, ip[2] = {rowInput[0], rowInput[1]}, out[2] = {rowOut[0], rowOut[1]};
                     in[k] = l;
                     rewire(in, ip, out);
@@ -341,13 +341,13 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
                     if (std::find(ls.begin(), ls.end(), l) == ls.end()) ls.push_back(l);
             ls.insert(ls.begin(), "none");
             for (auto& l : ls)
-                if (ImGui::Selectable(l.c_str(), l == rowOut[k])) {
+                if (preferenceSelectable(l.c_str(), l == rowOut[k])) {
                     std::string in[2] = {rowIn[0], rowIn[1]}, ip[2] = {rowInput[0], rowInput[1]}, out[2] = {rowOut[0], rowOut[1]};
                     out[k] = l;
                     rewire(in, ip, out);
                 }
             ImGui::Separator();
-            if (ImGui::Selectable("new...")) {
+            if (preferenceSelectable("new...")) {
                 openNewLayer = true;
                 newLayerRow = k;
             }
@@ -465,12 +465,12 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
                 if (ImGui::BeginPopup("##srcmenu")) {
                     ImGui::TextDisabled("%s from", displayName(menuChannel).c_str());
                     for (auto& c : byLayer(chB))
-                        if (ImGui::Selectable(("B: " + displayName(c)).c_str(), s && *s == c)) setSource(menuChannel, c);
+                        if (preferenceSelectable(("B: " + displayName(c)).c_str(), s && *s == c)) setSource(menuChannel, c);
                     for (auto& c : byLayer(chA))
-                        if (ImGui::Selectable(("A: " + displayName(c)).c_str(), s && *s == "in2:" + c)) setSource(menuChannel, "in2:" + c);
+                        if (preferenceSelectable(("A: " + displayName(c)).c_str(), s && *s == "in2:" + c)) setSource(menuChannel, "in2:" + c);
                     ImGui::Separator();
-                    if (ImGui::Selectable("black (0)", is0)) setSource(menuChannel, "0");
-                    if (ImGui::Selectable("white (1)", is1)) setSource(menuChannel, "1");
+                    if (preferenceSelectable("black (0)", is0)) setSource(menuChannel, "0");
+                    if (preferenceSelectable("white (1)", is1)) setSource(menuChannel, "1");
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();

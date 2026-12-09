@@ -321,7 +321,7 @@ void drawSaveWorkspace(App& app, UiState& ui) {
     if (ImGui::BeginCombo("slot", ("Shift+F" + std::to_string(slot)).c_str())) {
         for (int i = 1; i <= kWorkspaceSlots; ++i) {
             const std::string label = "Shift+F" + std::to_string(i) + "   " + (workspaceSaved(i) ? workspaceName(i) : i == 1 ? std::string("Compositing (default)") : std::string("(empty)"));
-            if (ImGui::Selectable(label.c_str(), i == slot)) {
+            if (preferenceSelectable(label.c_str(), i == slot)) {
                 slot = i;
                 const std::string def = i == 1 ? "Compositing" : "Workspace " + std::to_string(i);
                 std::snprintf(name, sizeof(name), "%s", workspaceSaved(i) ? workspaceName(i).c_str() : def.c_str());
@@ -781,7 +781,7 @@ void drawBackgroundRenders(App& app,UiState& ui) {
 void drawSceneGraph(App& app,UiState& ui) {
     ui.beginPanel("Scene Graph");
     for(const auto& n:app.comp->nodes)if(categoryOf(n->type)=="3D") {
-        if(ImGui::Selectable(n->name.c_str(),app.selection.count(n->name))){app.selection={n->name};app.openPanel(n->name);}
+        if(preferenceSelectable(n->name.c_str(),app.selection.count(n->name))){app.selection={n->name};app.openPanel(n->name);}
     }
     ImGui::End();
 }
@@ -1004,7 +1004,7 @@ static void drawRenderDialog(App& app, UiState& ui) {
                 const bool usable = m == 4 || r.has_value();
                 std::string label = kModes[m];
                 if (r) label += "   " + frameRangeText(r->first, r->second);
-                if (ImGui::Selectable(label.c_str(), ui.renderRangeMode == m, usable ? 0 : ImGuiSelectableFlags_Disabled)) {
+                if (preferenceSelectable(label.c_str(), ui.renderRangeMode == m, usable ? 0 : ImGuiSelectableFlags_Disabled)) {
                     ui.renderRangeMode = m;
                     if (r) ui.renderRange = frameRangeText(r->first, r->second);
                 }

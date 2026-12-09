@@ -39,6 +39,7 @@
 #include "nodes/MatteToSpline.h"
 #include "nodes/PowerRoto.h"
 #include "nodes/Markup.h"
+#include "nodes/TextRender.h"
 #include "nodes/Track.h"
 #include "nodes/Planar.h"
 #include "nodes/Retime.h"
@@ -111,6 +112,16 @@ public:
                 float* p = out.px(x, y);
                 p[0] = (float)x; p[1] = (float)y; p[2] = (float)(x * y) / 1000.0f; p[3] = 1;
             }
+    }
+};
+
+class ActivityProbe : public TestPattern {
+public:
+    std::atomic<bool> observed{false};
+    void render(RenderArgs& a, Image& out) override {
+        observed = renderingTiles.load(std::memory_order_relaxed)>0;
+        if (params.flag("fail",false)) throw RenderError("activity probe failed");
+        TestPattern::render(a,out);
     }
 };
 
@@ -210,12 +221,71 @@ int main(int argc, char** argv) {
     }
     g_self = std::filesystem::absolute(argc > 0 ? argv[0] : "").string();
     registerBuiltinNodes();
+    NodeRegistry::instance().add("ActivityProbe", [] {return std::make_unique<ActivityProbe>();});
     NodeRegistry::instance().add("TestPattern", [] { return std::make_unique<TestPattern>(); });
     NodeRegistry::instance().add("MovingScene", [] { return std::make_unique<MovingScene>(); });
     NodeRegistry::instance().add("TestTexture", [] { return std::make_unique<synth::TestTexture>(); });
     auto tmp = std::filesystem::temp_directory_path() / "welder_tests";
     std::filesystem::create_directories(tmp);
 
+    test("Project Settings: extended controls survive round trips and drive paths and graph locks", [] {
+        auto c=Comp::fromJson({{"format",{{"width",16},{"height",16}}},{"nodes",json::array()}},{});
+        c->project.settings={{"comment","Shot notes"},{"lock_connections",true},
+            {"views",json::array({{{"name","left"},{"color",{1.,0.,0.}}},{{"name","right"},{"color",{0.,1.,1.}}}})},
+            {"hero_view","right"},{"font_path","fonts"},{"system_fonts",false},
+            {"onScriptLoad","print('stored, never auto-executed')"},{"review_status","Awaiting review"},
+            {"exr_approved",false},{"formats",json::array({{{"name","custom"},{"width",1920},{"height",1238},{"par",1.}}})},
+            {"integer16_space","linear"},{"log_space","rec709"},{"float_space","ACES2065-1"}};
+        auto copy=Comp::fromJson(c->toJson(),{});
+        CHECK(copy->project.settings==c->project.settings);
+        CHECK(copy->resolvePath("plate.%V.%v.exr")=="plate.right.r.exr");
+        auto* a=copy->addNode("Constant","A");auto* b=copy->addNode("Grade","B");std::string err;
+        CHECK(!copy->setInput(b,0,a,&err));CHECK(!err.empty());
+        copy->project.settings["lock_connections"]=false;CHECK(copy->setInput(b,0,a,&err));
+        CHECK(color::projectFileSpace(copy.get(),"integer16_space","sRGB")=="linear");
+        CHECK(color::projectFileSpace(copy.get(),"missing","legacy")=="legacy");
+        copy->project.settings["integer16_space"]=4;CHECK(color::projectFileSpace(copy.get(),"integer16_space","legacy")=="legacy");
+        copy->project.settings["hero_view"]=nullptr;CHECK(copy->resolvePath("%V/%v.exr")=="main/m.exr" || copy->resolvePath("%V/%v.exr")=="main\\m.exr");
+        copy->project.settings["color_management"]="Nuke";CHECK(color::configOf(copy.get())=="nuke-default");
+        for(const auto& space:color::spaces("nuke-default")) {std::string error;CHECK(color::convert("nuke-default",space.name,color::kLinearRec709,&error)!=nullptr);}
+        auto old=Comp::fromJson({{"nodes",json::array()}},{});CHECK(old->project.settings.empty());CHECK(color::projectFileSpace(old.get(),"float_space",color::workingOf(old.get()))==color::workingOf(old.get()));
+    });
+
+    test("Project Settings: file color defaults change pixels without changing legacy or explicit reads", [] {
+        auto dir=std::filesystem::temp_directory_path()/"welder_project_colors";std::filesystem::create_directories(dir);
+        Format fmt;fmt.width=4;fmt.height=4;Image image(fmt.box(),{"R","G","B","A"});float pixel[4]={.5f,.5f,.5f,1};image.fill(pixel);
+        for(auto format:{std::pair<const char*,int>{".png",8},{".png",16},{".tiff",16},{".exr",16}}){
+            auto path=(dir/(std::to_string(format.second)+format.first)).generic_string();WriteOptions o;o.raw=true;o.bitDepth=format.second;writeImage(path,image,fmt,o);
+            auto c=comp({{{"name","R"},{"type","Read"},{"params",{{"file",path}}}}},4,4);
+            Engine persistent;
+            auto* read=c->find("R");
+            const auto legacy=px(persistent.renderRegion(read,1,fmt.box()),1,1,"R");
+            c->project.settings["integer16_space"]="linear";c->project.settings["float_space"]="sRGB";
+            Engine::graphChanged();
+            const auto changed=px(persistent.renderRegion(read,1,fmt.box()),1,1,"R");
+            CHECK_NEAR(changed,px(render(*c,"R"),1,1,"R"),1e-6);
+            const bool exr=std::string(format.first)==".exr";
+            CHECK_NEAR(changed,exr?srgbToLinear(.5f):format.second==16?.5f:legacy,3e-4);
+            c->find("R")->params.data["colorspace"]="linear";c->find("R")->paramsChanged();
+            CHECK_NEAR(px(render(*c,"R"),1,1,"R"),.5f,3e-3);
+        }
+        Comp fonts;fonts.project.settings["system_fonts"]=false;text::rescanProjectFonts();CHECK(text::projectFonts(&fonts).empty());
+        CHECK(text::loadProjectFont(&fonts,"")!=nullptr); // bundled fallback remains available
+    });
+
+    test("Render activity: running-node highlighting is accurate and clears after failure", [] {
+        auto c=comp(json::array({{{"name","Probe"},{"type","ActivityProbe"}}}),4,4);
+        auto* n=static_cast<ActivityProbe*>(c->find("Probe"));
+        CHECK(n->renderingTiles.load()==0);
+        render(*c,"Probe");
+        CHECK(n->observed.load());
+        CHECK(n->renderingTiles.load()==0);
+        n->params.data["fail"]=true;
+        bool failed=false;
+        try { render(*c,"Probe"); } catch(const RenderError&) {failed=true;}
+        CHECK(failed);
+        CHECK(n->renderingTiles.load()==0);
+    });
     test("update check: versions compare and GitHub's release list is read (issue #85)", [] {
         using update::compareVersions;
         CHECK(compareVersions("0.2.4", "0.2.3") > 0);
@@ -7442,6 +7512,23 @@ Connections:  {
         json e = {{"keys", {{0, 0}, {10, 10, {{"i", "linear"}}}, {20, 20}}}, {"interp", "smooth"}};
         CHECK_NEAR(params::evalCurve(e, 15), 15, 1e-9);
         CHECK_NEAR(params::keySlope(e, 1, 0), 1, 1e-9);
+    });
+
+    test("Colour: integrated OCIO configs, native fallback and custom config reload", [] {
+        if(!color::haveOCIO()){std::printf("    (built without OpenColorIO: skipped)\n");return;}
+        const auto configs=color::builtinConfigs();CHECK(!configs.empty());int recommended=0;
+        for(const auto& config:configs)if(config.recommended){++recommended;CHECK(color::configError(config.uri).empty());CHECK(!color::configVersion(config.uri).empty());CHECK(!color::spaces(config.uri).empty());}
+        CHECK(recommended>=2);
+        CHECK(color::configError("nuke-default").empty());CHECK(!color::displays("nuke-default").empty());CHECK(!color::views("nuke-default","sRGB - Display").empty());
+        std::string error;auto native=color::display("nuke-default",color::kLinearRec709,"sRGB - Display","Un-tone-mapped",false,&error);CHECK(native!=nullptr);
+        if(native){float v[3]={.18f,.18f,.18f};native->apply(v,1,3);CHECK_NEAR(v[0],linearToSrgb(.18f),1e-5);}
+        auto dir=std::filesystem::temp_directory_path()/"welder_ocio_reload";std::filesystem::create_directories(dir);auto path=(dir/"config.ocio").generic_string();
+        auto write=[&](int exponent){std::ofstream out(path);out<<"ocio_profile_version: 2\nsearch_path: \"\"\nroles:\n  scene_linear: linear\nfile_rules:\n  - !<Rule> {name: Default, colorspace: linear}\ncolorspaces:\n  - !<ColorSpace>\n    name: linear\n    family: test\n    bitdepth: 32f\n    isdata: false\n    allocation: uniform\n  - !<ColorSpace>\n    name: encoded\n    family: test\n    bitdepth: 32f\n    isdata: false\n    allocation: uniform\n    to_scene_reference: !<ExponentTransform> {value: ["<<exponent<<", "<<exponent<<", "<<exponent<<", 1]}\n";};
+        write(2);CHECK(color::configError(path).empty());auto before=color::convert(path,"encoded","linear",&error);CHECK(before!=nullptr);
+        if(before){float v[3]={.5f,.5f,.5f};before->apply(v,1,3);CHECK_NEAR(v[0],.25f,1e-5);}
+        write(3);color::reloadConfig(path);auto after=color::convert(path,"encoded","linear",&error);CHECK(after!=nullptr);
+        if(after){float v[3]={.5f,.5f,.5f};after->apply(v,1,3);CHECK_NEAR(v[0],.125f,1e-5);}
+        CHECK(before!=after);CHECK(!color::configError((dir/"missing.ocio").generic_string()).empty());
     });
 
     test("Colour: OCIO conversions, Read / Write colour spaces, OCIO nodes", [] {

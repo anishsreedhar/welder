@@ -252,7 +252,7 @@ bool tickSlider(const char* id, double* v, double lo, double hi, float width, bo
     }
     if(gReferenceFields) {
         std::vector<std::pair<double,bool>> ticks;std::vector<std::pair<double,double>> labels;
-        for(int i=0;i<=60;++i)ticks.emplace_back(i/60.,i%10==0);
+        for(int i=0;i<=60;++i)ticks.emplace_back(i/60.,i%(lo==0 && hi==24?5:10)==0);
         if (log && lo == 0 && hi == 100) {
             ticks.clear();
             for (double v : {0., .1, .2, .3, .4, .6, .8, 1., 2., 3., 4., 6., 8., 10., 20., 30., 40., 50., 60., 70., 80., 90., 100.}) {
@@ -264,7 +264,7 @@ bool tickSlider(const char* id, double* v, double lo, double hi, float width, bo
             for(double v=.1;v<=10.001;v+=v<1?.02:.2)ticks.emplace_back(toT(v,lo,hi,log),false);
             for(double v:{.1,.2,.3,.4,.6,.8,1.,2.,3.,4.,6.,8.,10.})labels.emplace_back(v,toT(v,lo,hi,log));
         } else {
-            const int divisions=lo==-180?8:lo==0 && hi==120?12:10;
+            const int divisions=lo==-180?8:lo==0 && (hi==120 || hi==24)?12:10;
             for(int i=0;i<=divisions;++i){double v=lo+(hi-lo)*i/divisions;labels.emplace_back(v,toT(v,lo,hi,log));}
         }
         referenceRail(p,width,h,toT(*v,lo,hi,log),ticks,labels);

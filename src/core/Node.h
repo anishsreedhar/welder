@@ -9,6 +9,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -84,6 +85,7 @@ public:
     json ui = json::object();   // editor state (graph position etc.); never affects pixels
     std::string group;          // the Group node this one is inside ("" = the top level)
 
+    std::atomic<int> renderingTiles{0}; // live editor activity, never serialized or hashed
     Node() { params.owner = this; }
     Node(const Node&) = delete;
     Node& operator=(const Node&) = delete;

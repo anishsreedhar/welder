@@ -44,3 +44,27 @@ This is a Welder preferences implementation, not a Nuke runtime. Unsupported con
 ![Node Graph](screenshots/preferences/node-graph.png)
 
 [Complete gallery: all 28 Preferences pages](preferences-gallery.md)
+
+
+## Live graph and appearance controls
+
+Confirm edits with **OK** to apply and save them. **Cancel** discards the draft; **Restore Defaults** changes the draft until OK is pressed.
+
+- **Node Colors:** matching node types take priority over category rules; matching is case insensitive. Unmatched types use **All Others**, which also applies when autocolor is off. Explicit per-node tile colors remain overrides. Selected nodes and their input arrows have separate colors; deselect a node to see its normal tile color. Shade Nodes controls the gradient.
+- **Node Graph:** the canvas, both grid dimensions, label family/bold/italic, generated labels, connector direction/deep/expression/link colors, connector width, input/output lengths, arrowhead dimensions and Dot size drive the actual graph. Connected-head picking, elbow-to-Dot picking and the middle-of-pipe insertion restriction affect the matching drag gestures. Overlay and elbow swatches color their interaction previews.
+- **Node name background:** opacity of the colored name strip below postage stamps. Zero reveals the canvas color; one uses the solid node color.
+- **Running operators:** the highlight follows active rendering tiles, including deep rendering, and clears when rendering finishes, is cancelled or fails.
+- **Bounding-box warning:** warn when a node's reported bounding-box width or height exceeds its output format by more than the configured percentage. The Highlight swatch colors the outline and Line colors the diagonal marker. Information is collected by the editor's background information worker.
+- **Appearance:** UI background/base/button/label/highlight roles, selected list/menu text, font family and styles apply throughout the editor, including compact node property panels. Compact reference controls retain their smaller relative font size while following font-family and size changes. Animated and current-key colors also affect the property fields/animation indicators and timeline markers. Playhead, In/Out, disk-cache and RAM-cache colors are independent roles.
+- **Curve Editor / Dope Sheet:** background, timeline/ruler, text/shadow, frame labels, project range, current frame, selected, partially selected and unselected key colors are configurable. Partially selected keys are grouped Dope Sheet ticks where only some child curves are selected.
+- **GL Color:** default unselected wireframe color in the 3D Viewer. It changes the editor display, not the rendered image.
+
+**Clone-arrow controls remain disabled:** Welder does not yet implement node cloning, so there are no clone relationships to display. The tooltip states this explicitly.
+
+The opt-in visual regression test uses isolated settings, real editor screenshots and input gestures. It verifies drawn colors, output connector geometry, compact node-panel fonts, animated fields, OK/Cancel and persisted defaults:
+
+```text
+python tests/preferences_ui_test.py <editor-executable> <output-directory>
+```
+
+It requires a native editor with a working OpenGL desktop. It does not alter the artist's settings or workspace.

@@ -565,7 +565,7 @@ void drawFileDialog(App& app, UiState& ui) {
             ImVec2 p = ImGui::GetCursorScreenPos();
             const bool sel = favIndex >= 0 && favIndex == gB.favSel;
             const bool here = pl.path == d.dir;
-            if (ImGui::Selectable("##pl", sel || here, 0, ImVec2(0, fh))) {
+            if (preferenceSelectable("##pl", sel || here, 0, ImVec2(0, fh))) {
                 go(d, pl.path);
                 gB.favSel = favIndex;
             }
@@ -640,7 +640,7 @@ void drawFileDialog(App& app, UiState& ui) {
             }
             if (r.dir) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(240, 240, 240, 255));
             // the name drawn apart: "####" would read as an ImGui ID separator
-            const bool clicked = ImGui::Selectable("##row", sel, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick);
+            const bool clicked = preferenceSelectable("##row", sel, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick);
             ImGui::SameLine(0, 0);
             ImGui::TextUnformatted(r.name.c_str());
             if (clicked) {
@@ -764,7 +764,7 @@ void drawFileDialog(App& app, UiState& ui) {
                 {".nk scripts", "*.nk"},
                 {"Welder comps", "*.weld *.strata"}};
             for (auto& [label, f] : presets)
-                if (ImGui::Selectable((std::string(label) + (f.empty() ? "" : "   " + f)).c_str(), d.filter == f)) d.filter = f;
+                if (preferenceSelectable((std::string(label) + (f.empty() ? "" : "   " + f)).c_str(), d.filter == f)) d.filter = f;
             ImGui::EndCombo();
         }
     }

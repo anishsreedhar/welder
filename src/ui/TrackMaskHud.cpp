@@ -164,7 +164,7 @@ void drawTrackMaskHud(App& app, UiState&, ImVec2 p0, ImVec2 p1) {
             } else {
                 const bool act = id == sc.active;
                 ImGui::PushStyleColor(ImGuiCol_Text, act ? ImVec4(1, 1, 1, 1) : ImVec4(0.7f, 0.7f, 0.7f, 1));
-                if (ImGui::Selectable((o.name + "##sel").c_str(), act, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(110, 0))) {
+                if (preferenceSelectable((o.name + "##sel").c_str(), act, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(110, 0))) {
                     if (ImGui::IsMouseDoubleClicked(0)) {
                         gH.renaming = id;
                         std::snprintf(gH.buf, sizeof gH.buf, "%s", o.name.c_str());

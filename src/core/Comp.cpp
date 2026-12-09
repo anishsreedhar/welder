@@ -80,6 +80,7 @@ std::unique_ptr<Comp> Comp::fromJson(const json& j, const std::filesystem::path&
     if (j.contains("project") && j["project"].is_object()) {
         const json& p = j["project"];
         c->project.name = p.value("name", "");
+        if (p.contains("settings") && p["settings"].is_object()) c->project.settings = p["settings"];
         c->project.lockRange = p.value("lock_range", false);
         c->project.proxyMode = p.value("proxy_mode", false);
         c->project.proxyScale = p.value("proxy_scale", 0.5);
@@ -87,6 +88,9 @@ std::unique_ptr<Comp> Comp::fromJson(const json& j, const std::filesystem::path&
         if (p.contains("color") && p["color"].is_object()) {
             const json& cm = p["color"];
             c->project.ocioConfig = cm.value("config", c->project.ocioConfig);
+            // Earlier preference-created native projects used an empty config to mean native mode.
+            if(c->project.ocioConfig.empty() && !c->project.settings.contains("color_management"))
+                c->project.settings["color_management"]="Nuke";
             c->project.workingSpace = cm.value("working", c->project.workingSpace);
             c->project.integerSpace = cm.value("integer", c->project.integerSpace);
             c->project.viewerDisplay = cm.value("display", std::string());
@@ -218,6 +222,7 @@ json Comp::toJson() const {
     j["fps"] = fps;
     json p = json::object();
     if (!project.name.empty()) p["name"] = project.name;
+    if (!project.settings.empty()) p["settings"] = project.settings;
     if (project.lockRange) p["lock_range"] = true;
     if (project.proxyMode) p["proxy_mode"] = true;
     if (project.proxyScale != 0.5) p["proxy_scale"] = project.proxyScale;
@@ -321,6 +326,10 @@ bool givesValue(const Node* n) {
 }  // namespace
 
 bool Comp::setInput(Node* n, int idx, Node* src, std::string* err) {
+    if (project.settings.contains("lock_connections") && project.settings["lock_connections"] == true) {
+        if (err) *err = "Project connections are locked";
+        return false;
+    }
     if (!n || idx < 0) return false;
     if (src && givesValue(src) && !Node::isKnobIndex(idx) && !givesValue(n) && n->type != "Dot") {
         if (err) *err = src->name + " gives a value: connect it to an exposed knob (right-click a knob > Expose as input)";
@@ -438,7 +447,18 @@ std::string absolutePath(const std::string& p) {
 }
 
 std::string Comp::resolvePath(const std::string& original) const {
-    const std::string p=netpath::substitute(original);
+    std::string expanded = original;
+    std::string hero = "main";
+    auto it = project.settings.find("hero_view");
+    if (it != project.settings.end() && it->is_string() && !it->get<std::string>().empty()) hero = it->get<std::string>();
+    for (auto token : {std::string("%V"), std::string("%v")}) {
+        size_t at = 0;
+        const std::string replacement = token == "%V" ? hero : hero.substr(0, 1);
+        while ((at = expanded.find(token, at)) != std::string::npos) {
+            expanded.replace(at, 2, replacement); at += replacement.size();
+        }
+    }
+    const std::string p=netpath::substitute(expanded);
     if (p.empty() || isAbsolutePath(p)) return p;
     std::filesystem::path fp(p);
     std::filesystem::path base = baseDir;

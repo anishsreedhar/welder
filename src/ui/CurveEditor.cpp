@@ -415,7 +415,7 @@ void drawCurveEditor(App& app, UiState& ui) {
 
     dl->PushClipRect(p0, p1, true);
     dl->AddRectFilled(p0, p1, preferenceColor("curve_background",IM_COL32(21,24,27,255)));
-    dl->AddRectFilled(ImVec2(p0.x, graphBottom), p1, IM_COL32(34, 37, 41, 255));
+    dl->AddRectFilled(ImVec2(p0.x, graphBottom), p1, preferenceColor("curve_timeline",IM_COL32(34,37,41,255)));
     // grid
     double fs = niceStep(st.f1 - st.f0, sz.x, 70), vs = niceStep(st.v1 - st.v0, sz.y, 40);
     const double minor = fs / 5;
@@ -425,14 +425,17 @@ void drawCurveEditor(App& app, UiState& ui) {
         dl->AddLine(ImVec2(X(f), p0.y), ImVec2(X(f), graphBottom), IM_COL32(57, 69, 81, 255));
         char b[32];
         std::snprintf(b, sizeof(b), "%g", f);
-        dl->AddText(ImVec2(X(f) + 3, graphBottom + 2), IM_COL32(165, 177, 189, 255), b);
+        dl->AddText(ImVec2(X(f)+4,graphBottom+3),preferenceColor("curve_shadow",IM_COL32(0,0,0,255)),b);
+        dl->AddText(ImVec2(X(f) + 3, graphBottom + 2), preferenceColor("curve_time_label",IM_COL32(165,177,189,255)), b);
     }
     for (double v = std::ceil(st.v0 / vs) * vs; v <= st.v1; v += vs) {
         dl->AddLine(ImVec2(p0.x, Y(v)), ImVec2(p1.x, Y(v)), std::fabs(v) < vs * 1e-6 ? IM_COL32(103, 132, 157, 255) : IM_COL32(57, 69, 81, 255));
         char b[32];
         std::snprintf(b, sizeof(b), "%g", std::fabs(v) < vs * 1e-6 ? 0.0 : v);
-        dl->AddText(ImVec2(p0.x + 3, Y(v) - 14), IM_COL32(120, 120, 120, 255), b);
+        dl->AddText(ImVec2(p0.x + 3, Y(v) - 14), preferenceColor("curve_text",IM_COL32(120,120,120,255)), b);
     }
+    for (double frame : {double(comp.firstFrame), double(comp.lastFrame)})
+        dl->AddLine(ImVec2(X(frame),p0.y),ImVec2(X(frame),graphBottom),preferenceColor("curve_project",IM_COL32(180,180,180,255)));
     // ruler (click / drag to change frame)
     const float playhead = X(app.frame);
     const ImU32 playheadColor = preferenceColor("curve_current",IM_COL32(245,159,49,255));
@@ -486,7 +489,7 @@ void drawCurveEditor(App& app, UiState& ui) {
                 }
             }
             dl->AddRectFilled(ImVec2(kp.x - 3.5f, kp.y - 3.5f), ImVec2(kp.x + 3.5f, kp.y + 3.5f),
-                              sel ? IM_COL32(255, 230, 120, 255) : col);
+                              sel ? preferenceColor("curve_selected",IM_COL32(255,230,120,255)) : preferenceColor("curve_unselected",col));
             if (sel) dl->AddRect(ImVec2(kp.x - 4.5f, kp.y - 4.5f), ImVec2(kp.x + 4.5f, kp.y + 4.5f), IM_COL32(0, 0, 0, 255));
             float d = std::hypot(mouse.x - kp.x, mouse.y - kp.y);
             if (d < 7 && d < hit.d - 0.5f) hit = {ks, -1, d};
@@ -914,14 +917,14 @@ void drawDopeSheet(App& app, UiState& ui) {
     auto X = [&](double f) { return (float)(gx0 + (f - st.f0) / (st.f1 - st.f0) * (gx1 - gx0)); };
     auto F = [&](float x) { return st.f0 + (x - gx0) / (gx1 - gx0) * (st.f1 - st.f0); };
     dl->PushClipRect(p0, p1, true);
-    dl->AddRectFilled(p0, p1, IM_COL32(32, 32, 32, 255));
-    dl->AddRectFilled(ImVec2(gx0, p0.y), ImVec2(gx1, p0.y + rulerH), IM_COL32(40, 40, 40, 255));
+    dl->AddRectFilled(p0,p1,preferenceColor("curve_background",IM_COL32(32,32,32,255)));
+    dl->AddRectFilled(ImVec2(gx0, p0.y), ImVec2(gx1, p0.y + rulerH), preferenceColor("curve_timeline",IM_COL32(40,40,40,255)));
     double fs = niceStep(st.f1 - st.f0, gx1 - gx0, 50);
     for (double f = std::ceil(st.f0 / fs) * fs; f <= st.f1; f += fs) {
         dl->AddLine(ImVec2(X(f), p0.y + rulerH), ImVec2(X(f), p1.y), IM_COL32(46, 46, 46, 255));
         char b[32];
         std::snprintf(b, sizeof(b), "%g", f);
-        dl->AddText(ImVec2(X(f) + 3, p0.y + 2), IM_COL32(140, 140, 140, 255), b);
+        dl->AddText(ImVec2(X(f) + 3, p0.y + 2), preferenceColor("curve_time_label",IM_COL32(140,140,140,255)), b);
     }
     dl->AddRectFilled(ImVec2(X(comp.firstFrame), p0.y + rulerH), ImVec2(X(comp.lastFrame), p1.y), IM_COL32(255, 255, 255, 8));
     const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -942,8 +945,8 @@ void drawDopeSheet(App& app, UiState& ui) {
         if (row.expandable)
             ImGui::RenderArrow(dl, ImVec2(indent, y + 4), ImGui::GetColorU32(ImGuiCol_TextDisabled),
                                st.collapsed.count({row.node, row.param}) ? ImGuiDir_Right : ImGuiDir_Down, 0.65f);
-        dl->AddText(ImVec2(indent + 14, y + 3), ImGui::GetColorU32(nodeRow ? ImGuiCol_Text : ImGuiCol_TextDisabled),
-                    row.label.c_str());
+        dl->AddText(ImVec2(indent+15,y+4),preferenceColor("curve_shadow",IM_COL32(0,0,0,255)),row.label.c_str());
+        dl->AddText(ImVec2(indent+14,y+3),preferenceColor("curve_text",ImGui::GetColorU32(ImGuiCol_Text)),row.label.c_str());
         dl->PopClipRect();
         dl->PushClipRect(ImVec2(gx0, p0.y), p1, true);
         if (row.span) {
@@ -956,11 +959,11 @@ void drawDopeSheet(App& app, UiState& ui) {
         for (double f : row.frames) {
             const float x = X(f), cy = y + rowH * 0.5f;
             const float halfHeight = nodeRow ? 6.0f : 5.0f;
-            bool sel = true;
-            for (auto& c : row.curves)
-                if (const json* cv = curveJson(comp, c))
-                    if (keyIndex(*cv, f) >= 0 && !st.sel.count({c, f})) sel = false;
-            const ImU32 color = sel ? IM_COL32(255, 174, 66, 255) : IM_COL32(174, 177, 184, 255);
+            int selected=0,available=0;
+            for (auto& c : row.curves) if (const json* cv=curveJson(comp,c); cv && keyIndex(*cv,f)>=0) {
+                ++available; if (st.sel.count({c,f})) ++selected;
+            }
+            const ImU32 color=preferenceColor(selected==0?"curve_unselected":selected==available?"curve_selected":"curve_part_selected",IM_COL32(174,177,184,255));
             const float tick = std::floor(x);
             dl->AddRectFilled(ImVec2(tick - 1, cy - halfHeight), ImVec2(tick + 2, cy + halfHeight), color);
             float d = std::fabs(mouse.x - x) + std::fabs(mouse.y - cy) * 0.5f;
@@ -973,8 +976,8 @@ void drawDopeSheet(App& app, UiState& ui) {
                     "Open a node's properties (or select it) to see its keys here.");
     dl->PushClipRect(ImVec2(gx0, p0.y), p1, true);
     for (double frame : {double(comp.firstFrame), double(comp.lastFrame)})
-        dl->AddLine(ImVec2(X(frame), p0.y), ImVec2(X(frame), p1.y), IM_COL32(145, 149, 157, 210));
-    dl->AddLine(ImVec2(X(app.frame), p0.y), ImVec2(X(app.frame), p1.y), IM_COL32(245, 159, 49, 255));
+        dl->AddLine(ImVec2(X(frame), p0.y), ImVec2(X(frame), p1.y), preferenceColor("curve_project",IM_COL32(145,149,157,210)));
+    dl->AddLine(ImVec2(X(app.frame), p0.y), ImVec2(X(app.frame), p1.y), preferenceColor("curve_current",IM_COL32(245,159,49,255)));
     dl->PopClipRect();
     dl->AddLine(ImVec2(gx0, p0.y), ImVec2(gx0, p1.y), IM_COL32(60, 60, 60, 255));
 

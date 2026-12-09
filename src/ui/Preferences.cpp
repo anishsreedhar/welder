@@ -1,5 +1,6 @@
 // Reference-style Preferences. Edits are transactional: only OK changes the application.
 #include "McpService.h"
+#include "FontRendering.h"
 #include "PanelKit.h"
 #include "Panels.h"
 #include "PreferenceSettings.h"
@@ -73,8 +74,9 @@ struct Form {
     App &app;
     UiState &ui;
     float label = 164;
+    float labelWidth() const { return label*std::max(1.f,ImGui::GetFontSize()/13.f); }
     void row(const char *text) {
-        kit::setLabelWidth(label);
+        kit::setLabelWidth(labelWidth());
         kit::rowLabel(text);
     }
     void indent() {
@@ -82,15 +84,15 @@ struct Form {
             ImGui::SetCursorPosX(0);
             return;
         }
-        kit::setLabelWidth(label);
+        kit::setLabelWidth(labelWidth());
         kit::skipLabel();
     }
     void section(const char *title) {
         ImGui::Spacing();
         const float y = ImGui::GetCursorScreenPos().y;
-        const float x = ImGui::GetWindowPos().x + label - 4;
+        const float x = ImGui::GetWindowPos().x + labelWidth() - 4;
         const float w = ImGui::CalcTextSize(title).x;
-        ImFont *bold = preferenceFont("Verdana", 1);
+        ImFont *bold = preferenceFont(app.preferences.value("ui_font",std::string("Verdana")),1+(app.preferences.value("ui_font_italic",false)?2:0));
         ImGui::GetWindowDrawList()->AddText(bold, 13.f, ImVec2(std::max(ImGui::GetCursorScreenPos().x, x - w), y),
                                             IM_COL32(205, 205, 205, 255), title);
         ImGui::GetWindowDrawList()->AddLine(ImVec2(x + 5, y + 6),
@@ -196,7 +198,7 @@ struct Form {
                 const bool transform = k == "working_space" || k == "viewer_transform" || k == "integer_transform";
                 const bool usable = !(k == "color_mode" && std::string(item) == "OCIO" && !color::haveOCIO()) &&
                                     (!transform || !color::canonical(d.value("ocio_config", std::string()), item).empty());
-                if (ImGui::Selectable(item, value == item, usable ? 0 : ImGuiSelectableFlags_Disabled)) {
+                if (preferenceSelectable(item, value == item, usable ? 0 : ImGuiSelectableFlags_Disabled)) {
                     d[key] = item;
                     if (std::string(key) == "scale_mode" && std::string(item) == "manual" && d["ui_scale"].get<double>() <= 0)
                         d["ui_scale"] = 1.0;
@@ -218,17 +220,19 @@ struct Form {
             }
         } else
             indent();
+        width=std::max(width,ImGui::CalcTextSize(title).x+32.f);
         ImGui::PushID(key);
         ImGui::BeginDisabled(!prefs::supported(key));
         auto c = d[key];
         float v[4] = {(float)c[0].get<double>(), (float)c[1].get<double>(), (float)c[2].get<double>(), (float)c[3].get<double>()};
         const ImVec2 pos = ImGui::GetCursorScreenPos();
-        ImGui::Button("##color", ImVec2(width, 22));
+        const float height=std::max(22.f,ImGui::GetFontSize()+8);
+        ImGui::Button("##color", ImVec2(width,height));
         auto *dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(ImVec2(pos.x + 5, pos.y + 6), ImVec2(pos.x + 16, pos.y + 17),
                           ImGui::ColorConvertFloat4ToU32(ImVec4(v[0], v[1], v[2], v[3])));
         dl->AddRect(ImVec2(pos.x + 5, pos.y + 6), ImVec2(pos.x + 16, pos.y + 17), IM_COL32(5, 5, 5, 255));
-        dl->AddText(ImVec2(pos.x + 26, pos.y + 5), IM_COL32(205, 205, 205, 255), title);
+        dl->AddText(ImVec2(pos.x+26,pos.y+std::ceil((height-ImGui::GetFontSize())*.5f)),preferenceColor("ui_label",IM_COL32(205,205,205,255)),title);
         if (ImGui::IsItemClicked())
             ImGui::OpenPopup("##pick");
         if (ImGui::BeginPopup("##pick")) {
@@ -263,7 +267,7 @@ struct Form {
         std::string value = d[key].get<std::string>();
         if (kit::beginComboFlat("##font", value.c_str())) {
             for (auto &family : nodeLabelFamilies())
-                if (ImGui::Selectable(family.c_str(), family == value))
+                if (preferenceSelectable(family.c_str(), family == value))
                     d[key] = family;
             ImGui::EndCombo();
         }
@@ -491,7 +495,7 @@ void page(Form &f, const std::string &p) {
         f.row("default compute device*");
         ImGui::SetNextItemWidth(290);
         if (kit::beginComboFlat("##device", gpu::status().c_str())) {
-            ImGui::Selectable(gpu::status().c_str(), true);
+            preferenceSelectable(gpu::status().c_str(), true);
             ImGui::EndCombo();
         }
         f.check("gpu_enabled", "use GPU for rendering", false, gpu::built(), "GPU rendering was not compiled into this build");
@@ -618,7 +622,7 @@ void page(Form &f, const std::string &p) {
                 std::string name = workspaceName(i);
                 if (name.empty())
                     name = i == 1 ? "Compositing" : "Workspace " + std::to_string(i);
-                if (ImGui::Selectable(name.c_str(), slot == i))
+                if (preferenceSelectable(name.c_str(), slot == i))
                     d["startup_workspace"] = i;
             }
             ImGui::EndCombo();
@@ -737,10 +741,8 @@ void page(Form &f, const std::string &p) {
         f.section("Bounding Box Warning");
         f.color("bbox_highlight", "Highlight");
         f.color("bbox_line", "Line", true);
-        f.check("bbox_warning", "enable", true, false);
-        ImGui::BeginDisabled();
+        f.check("bbox_warning", "enable", true);
         f.number("bbox_threshold", "threshold %", 0, 100, true);
-        ImGui::EndDisabled();
         f.section("Arrow");
         f.color("arrow_left", "<");
         f.color("arrow_right", ">", true);
@@ -756,7 +758,7 @@ void page(Form &f, const std::string &p) {
         f.check("link_arrows", "enable", true);
         f.row("clone arrows");
         f.color("clone_arrow", "", true, 40);
-        f.check("clone_arrows", "enable", true);
+        f.check("clone_arrows", "enable", true, false, "Node cloning is not implemented in Welder; clone-relationship arrows are unavailable.");
         f.number("top_arrow_length", "unconnected top input arrow length", 0, 40, true);
         f.number("side_arrow_length", "unconnected left/right input arrow length", 0, 40, true);
         f.number("output_arrow_length", "unconnected output arrow length", 0, 40, true);
@@ -816,7 +818,7 @@ void page(Form &f, const std::string &p) {
         f.row("fullscreen display");
         ImGui::SetNextItemWidth(180);
         if (kit::beginComboFlat("##display", "Primary Monitor (1)")) {
-            ImGui::Selectable("Primary Monitor (1)", true);
+            preferenceSelectable("Primary Monitor (1)", true);
             ImGui::EndCombo();
         }
         f.check("flipbook_missing", "see through missing media", false, false);
@@ -922,7 +924,9 @@ void drawPreferences(App &app, UiState &ui) {
                                         ImVec2(display.x - 16, display.y - 16));
     ImGui::SetNextWindowSize(ImVec2(std::min(1090.f, display.x - 16), std::min(838.f, display.y - 16)), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImVec2(display.x * .5f, display.y * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
-    ImGui::PushFont(preferenceFont("Verdana"), 13.f);
+    ImGui::PushFont(preferenceFont(app.preferences.value("ui_font",std::string("Verdana")),
+        (app.preferences.value("ui_font_bold",false)?1:0)+(app.preferences.value("ui_font_italic",false)?2:0)),
+        13.f*app.preferences.value("ui_font_size",11.f)/11.f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(11, 10));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3, 3));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 4));
@@ -932,13 +936,13 @@ void drawPreferences(App &app, UiState &ui) {
     ImGui::PushStyleColor(ImGuiCol_TableBorderLight, IM_COL32(35, 35, 35, 255));
     ImGui::PushStyleColor(ImGuiCol_TableBorderStrong, IM_COL32(35, 35, 35, 255));
     ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, IM_COL32(44, 44, 44, 255));
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(50, 50, 50, 255));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(50, 50, 50, 255));
-    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(205, 205, 205, 255));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(57, 57, 57, 255));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, preferenceColor("ui_background", IM_COL32(50,50,50,255)));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, preferenceColor("ui_background", IM_COL32(50,50,50,255)));
+    ImGui::PushStyleColor(ImGuiCol_Text, preferenceColor("ui_label", IM_COL32(205,205,205,255)));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, preferenceColor("ui_base", IM_COL32(57,57,57,255)));
     ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(35, 35, 35, 255));
-    ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(67, 67, 67, 255));
-    ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32(247, 151, 22, 255));
+    ImGui::PushStyleColor(ImGuiCol_Button, preferenceColor("ui_button", IM_COL32(67,67,67,255)));
+    ImGui::PushStyleColor(ImGuiCol_Header, preferenceColor("ui_highlight", IM_COL32(247,151,22,255)));
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(94, 77, 53, 255));
     ImGui::PushStyleColor(ImGuiCol_CheckMark, IM_COL32(205, 205, 205, 255));
     if (ImGui::BeginPopupModal("##preferences", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoDocking)) {
@@ -972,16 +976,17 @@ void drawPreferences(App &app, UiState &ui) {
             if (!visible)
                 continue;
             const ImVec2 r = ImGui::GetCursorScreenPos();
+            const float rowHeight=std::max(13.f,ImGui::GetFontSize());
             ImGui::PushID(i);
             if (c.group)
-                ImGui::GetWindowDrawList()->AddRectFilled(r, ImVec2(r.x + 190, r.y + 13), IM_COL32(38, 38, 38, 255));
-            if (ImGui::Selectable("##category", s.page == c.name, 0, ImVec2(188, 13))) {
+                ImGui::GetWindowDrawList()->AddRectFilled(r, ImVec2(r.x+190,r.y+rowHeight), IM_COL32(38, 38, 38, 255));
+            if (preferenceSelectable("##category", s.page == c.name, 0, ImVec2(188,rowHeight))) {
                 if (c.group)
                     s.expanded[i] = !s.expanded[i];
                 s.page = c.name;
             }
             auto *draw = ImGui::GetWindowDrawList();
-            const ImU32 col = s.page == c.name ? IM_COL32(0, 0, 0, 255) : IM_COL32(205, 205, 205, 255);
+            const ImU32 col = s.page == c.name ? preferenceColor("ui_highlight_text",IM_COL32(0,0,0,255)) : preferenceColor("ui_label",IM_COL32(205,205,205,255));
             const float tx = r.x + (c.depth ? 43 : 23);
             draw->AddText(ImVec2(tx, r.y), col, c.name);
             const float bx = r.x + (c.depth ? 30 : 10);
@@ -993,7 +998,7 @@ void drawPreferences(App &app, UiState &ui) {
                 if (!s.expanded[i])
                     draw->AddLine(ImVec2(bx, r.y + 4), ImVec2(bx, r.y + 8), col);
             }
-            ImGui::SetCursorScreenPos(ImVec2(r.x, r.y + 13));
+            ImGui::SetCursorScreenPos(ImVec2(r.x,r.y+rowHeight));
             ImGui::PopID();
         }
         ImGui::PopStyleVar();
@@ -1008,7 +1013,7 @@ void drawPreferences(App &app, UiState &ui) {
             shownPage = s.page;
         }
         const ImU32 oldMuted = theme().muted;
-        theme().muted = IM_COL32(205, 205, 205, 255);
+        theme().muted = preferenceColor("ui_label", IM_COL32(205,205,205,255));
         const float old = kit::setLabelWidth(164);
         const bool ref = kit::setReferenceFields(true);
         Form f{s.draft, app, ui};

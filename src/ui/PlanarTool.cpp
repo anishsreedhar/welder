@@ -292,7 +292,7 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
                 if (roto::isStroke(s) || roto::isLayer(s)) continue;
                 any = true;
                 std::string label = node->name + " / " + s.value("name", "shape");
-                if (ImGui::Selectable(label.c_str())) {
+                if (preferenceSelectable(label.c_str())) {
                     std::vector<std::array<double, 2>> r;
                     for (auto& v : roto::flatten(roto::curveAt(s, frame, roto::parentTransformAt(shapes, s, frame)), true, 1.0)) r.push_back({v.x, v.y});
                     // keep it light: at most ~64 points
@@ -404,7 +404,7 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
         ImGui::SetNextItemWidth(160);
         if (kit::beginComboFlat("##mode", mode.c_str())) {
             for (const char* o : {"none", "match-move", "stabilize"})
-                if (ImGui::Selectable(o, mode == o)) setParam("transform", o);
+                if (preferenceSelectable(o, mode == o)) setParam("transform", o);
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("match-move: the reference frame warped onto each frame\nstabilize: each frame warped back onto the reference");
@@ -415,7 +415,7 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
         ImGui::SetNextItemWidth(160);
         if (kit::beginComboFlat("##filter", fl.c_str())) {
             for (const char* o : {"impulse", "bilinear", "cubic"})
-                if (ImGui::Selectable(o, fl == o)) setParam("filter", o);
+                if (preferenceSelectable(o, fl == o)) setParam("filter", o);
             ImGui::EndCombo();
         }
     }

@@ -16,6 +16,14 @@
 #include <thread>
 
 namespace strata {
+namespace {
+struct RenderActivity {
+    Node* node;
+    explicit RenderActivity(Node* n) : node(n) { node->renderingTiles.fetch_add(1, std::memory_order_relaxed); }
+    ~RenderActivity() { node->renderingTiles.fetch_sub(1, std::memory_order_relaxed); }
+};
+}
+
 
 // ---------------------------------------------------------------- Node base
 
@@ -58,6 +66,13 @@ uint64_t Node::localHash(double frame) const {
         h = hashString(comp->project.ocioConfig, h);
         h = hashString(comp->project.workingSpace, h);
         h = hashString(comp->project.integerSpace, h);
+        // These Root settings affect pixels even when node knobs stay unchanged.
+        // Keep comments, review metadata and other display-only settings out of render keys.
+        for (const char* key : {"color_management", "integer16_space", "log_space", "float_space",
+                                "font_path", "system_fonts", "hero_view"}) {
+            auto it = comp->project.settings.find(key);
+            if (it != comp->project.settings.end()) h = hashString(it->dump(), hashString(key, h));
+        }
     }
     std::string dump = params.data.dump();
     h = hashString(dump, h);
@@ -378,46 +393,49 @@ ImagePtr Engine::tile(Node* n, double frame, uint64_t h, int tx, int ty, const B
         const double savedUp = t_upCost;
         t_upCost = 0;
         const auto c0 = std::chrono::steady_clock::now();
-        const bool prof = profile_;  // (it can be switched while a tile renders)
-        if (g_prof.on || prof) {
-            double savedChild = t_childMs;
-            t_childMs = 0;
-            auto t0 = std::chrono::steady_clock::now();
-            struct Active {  // threads rendering tiles at once (a tile inside a tile is the same thread)
-                std::atomic<int>& a;
-                bool outer;
-                Active(std::atomic<int>& x, std::atomic<int>& peak) : a(x), outer(t_tileDepth++ == 0) {
-                    if (!outer) return;
-                    const int now = ++a;
-                    int p = peak.load();
-                    while (now > p && !peak.compare_exchange_weak(p, now)) {
+        {
+            RenderActivity activity(n);
+            const bool prof = profile_;  // (it can be switched while a tile renders)
+            if (g_prof.on || prof) {
+                double savedChild = t_childMs;
+                t_childMs = 0;
+                auto t0 = std::chrono::steady_clock::now();
+                struct Active {  // threads rendering tiles at once (a tile inside a tile is the same thread)
+                    std::atomic<int>& a;
+                    bool outer;
+                    Active(std::atomic<int>& x, std::atomic<int>& peak) : a(x), outer(t_tileDepth++ == 0) {
+                        if (!outer) return;
+                        const int now = ++a;
+                        int p = peak.load();
+                        while (now > p && !peak.compare_exchange_weak(p, now)) {
+                        }
                     }
+                    ~Active() {
+                        --t_tileDepth;
+                        if (outer) --a;
+                    }
+                };
+                std::optional<Active> act;
+                if (prof) act.emplace(active_, peak_);
+                n->render(args, *img);
+                double total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                const std::string who = n->name + " (" + n->type + ")";
+                if (g_prof.on) {
+                    std::lock_guard<std::mutex> l(g_prof.m);
+                    auto& e = g_prof.t[who];
+                    e.first += total - t_childMs;
+                    e.second += 1;
                 }
-                ~Active() {
-                    --t_tileDepth;
-                    if (outer) --a;
+                if (prof) {
+                    std::lock_guard<std::mutex> l(profM_);
+                    auto& e = prof_[who];
+                    e.first += total - t_childMs;
+                    e.second += 1;
                 }
-            };
-            std::optional<Active> act;
-            if (prof) act.emplace(active_, peak_);
-            n->render(args, *img);
-            double total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            const std::string who = n->name + " (" + n->type + ")";
-            if (g_prof.on) {
-                std::lock_guard<std::mutex> l(g_prof.m);
-                auto& e = g_prof.t[who];
-                e.first += total - t_childMs;
-                e.second += 1;
+                t_childMs = savedChild + total;
+            } else {
+                n->render(args, *img);
             }
-            if (prof) {
-                std::lock_guard<std::mutex> l(profM_);
-                auto& e = prof_[who];
-                e.first += total - t_childMs;
-                e.second += 1;
-            }
-            t_childMs = savedChild + total;
-        } else {
-            n->render(args, *img);
         }
         const double cost = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count() + t_upCost;
         t_upCost = savedUp;
@@ -655,7 +673,7 @@ DeepPtr Engine::deepTile(Node* n, double frame, uint64_t h, int tx, int ty, cons
     auto out = std::make_shared<DeepImage>(region, n->deepChannels(*this, frame));
     RenderArgs args{*this, frame, region};
     const auto t0 = std::chrono::steady_clock::now();
-    n->renderDeep(args, *out);
+    { RenderActivity activity(n); n->renderDeep(args, *out); }
     out->finish();
     if (profile_) {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

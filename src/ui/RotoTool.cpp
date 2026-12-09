@@ -1474,7 +1474,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                 ImGui::PushID((int)ti.t);
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 const float rh = ImGui::GetFrameHeight();
-                if (ImGui::Selectable("##tool", r.tool == ti.t, 0, ImVec2(250, rh))) setTool(app, ui, n, ti.t);
+                if (preferenceSelectable("##tool", r.tool == ti.t, 0, ImVec2(250, rh))) setTool(app, ui, n, ti.t);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", ti.tip);
                 ImDrawList* pd = ImGui::GetWindowDrawList();
                 toolIcon(pd, ti.t, ImVec2(at.x + 11, at.y + rh * 0.5f), 6.5f, IM_COL32(220, 220, 224, 255));
@@ -2710,7 +2710,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
         ImGui::SetNextItemWidth(80);
         if (kit::beginComboFlat("##newblend", r.newBlend.c_str())) {
             for (const char* o : blendModes(n))
-                if (ImGui::Selectable(o, r.newBlend == o)) r.newBlend = o;
+                if (preferenceSelectable(o, r.newBlend == o)) r.newBlend = o;
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("blending mode");
@@ -2727,7 +2727,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
             if (r.newLife == lifeKeys[i]) li = i;
         if (kit::beginComboFlat("##newlife", lifeNames[li])) {
             for (int i = 0; i < 5; ++i)
-                if (ImGui::Selectable(lifeNames[i], i == li)) r.newLife = lifeKeys[i];
+                if (preferenceSelectable(lifeNames[i], i == li)) r.newLife = lifeKeys[i];
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("lifetime (from the current frame)");
@@ -2744,7 +2744,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
             const char* tn = r.newXType <= -0.99f ? "smooth" : std::fabs(r.newXType) < 0.01f ? "corner" : r.newXType >= 0.99f ? "B-spline" : "custom";
             if (kit::beginComboFlat("##xtype", tn)) {
                 for (auto [nm, v] : {std::pair<const char*, float>{"smooth", -1.0f}, {"corner", 0.0f}, {"B-spline", 1.0f}})
-                    if (ImGui::Selectable(nm, r.newXType == v)) r.newXType = v;
+                    if (preferenceSelectable(nm, r.newXType == v)) r.newXType = v;
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("New points: smooth (the curve passes through them, rounded),\na corner, or B-spline (the curve is pulled towards them)");
@@ -2899,13 +2899,13 @@ void drawRotoToolbar(App& app, UiState& ui) {
         label("track");
         ImGui::SetNextItemWidth(r.paintTrack.empty() ? 52 : 96);
         if (kit::beginComboFlat("##ptrack", r.paintTrack.empty() ? "off" : r.paintTrack.c_str())) {
-            if (ImGui::Selectable("off", r.paintTrack.empty())) r.paintTrack.clear();
+            if (preferenceSelectable("off", r.paintTrack.empty())) r.paintTrack.clear();
             bool any = false;
             for (auto& node : app.comp->nodes)
                 if (node->type == "Tracker" || node->type == "PlanarTracker") {
                     any = true;
                     const std::string lbl = node->name + (node->type == "PlanarTracker" ? "  (planar)" : "");
-                    if (ImGui::Selectable(lbl.c_str(), r.paintTrack == node->name)) r.paintTrack = node->name;
+                    if (preferenceSelectable(lbl.c_str(), r.paintTrack == node->name)) r.paintTrack = node->name;
                 }
             if (!any) ImGui::TextDisabled("no Tracker or PlanarTracker nodes");
             ImGui::EndCombo();
@@ -2922,7 +2922,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
             ImGui::SetNextItemWidth(52);
             if (kit::beginComboFlat("##csrc", src.c_str())) {
                 for (const char* o : {"bg", "bg1"})
-                    if (ImGui::Selectable(o, src == o)) src = o;
+                    if (preferenceSelectable(o, src == o)) src = o;
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("the input it takes pixels from");
@@ -2975,7 +2975,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
         const int shown = std::clamp(app.rotoShowPoints, 0, 1);
         if (kit::beginComboFlat("##showpts", showNames[shown])) {
             for (int i = 0; i < 2; ++i)
-                if (ImGui::Selectable(showNames[i], shown == i)) {
+                if (preferenceSelectable(showNames[i], shown == i)) {
                     app.rotoShowPoints = i;
                     app.saveSettings();
                 }
@@ -3198,7 +3198,7 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
         // Root: the node
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        if (ImGui::Selectable("Root##root", r.curShape < 0, ImGuiSelectableFlags_SpanAllColumns)) select(-1);
+        if (preferenceSelectable("Root##root", r.curShape < 0, ImGuiSelectableFlags_SpanAllColumns)) select(-1);
         ImGuiListClipper clipper;  // only the rows in view (a cleanup RotoPaint can have thousands)
         clipper.Begin((int)rows.size(), rowH + ImGui::GetStyle().CellPadding.y * 2);
         if (renaming >= 0)
@@ -3238,7 +3238,7 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 ImGui::SetCursorScreenPos(ImVec2(at.x + 16, at.y));
                 ImGui::PushStyleColor(ImGuiCol_Header, ImGui::ColorConvertU32ToFloat4(themeAccent(70)));  // the selected row stands out
-                const bool picked = ImGui::Selectable(label.c_str(), r.curShape == i, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap |
+                const bool picked = preferenceSelectable(label.c_str(), r.curShape == i, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap |
                                                                                            ImGuiSelectableFlags_AllowDoubleClick);
                 ImGui::PopStyleColor();
                 if (picked) {
@@ -3326,10 +3326,10 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
             ImGui::TableNextColumn();
             if (!layer && !stroke) {
                 const std::string b = s.value("blend", std::string("over"));
-                if (ImGui::Selectable((b + "##bl").c_str(), false)) ImGui::OpenPopup("##blendpick");
+                if (preferenceSelectable((b + "##bl").c_str(), false)) ImGui::OpenPopup("##blendpick");
                 if (ImGui::BeginPopup("##blendpick")) {
                     for (const char* o : blendModes(n))
-                        if (ImGui::Selectable(o, b == o)) setItem(i, "blend", o);
+                        if (preferenceSelectable(o, b == o)) setItem(i, "blend", o);
                     ImGui::EndPopup();
                 }
             }
@@ -3560,7 +3560,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             ImGui::SetNextItemWidth(110);
             if (kit::beginComboFlat("##output", out.c_str())) {
                 for (const char* o : {"alpha", "rgba", "rgb"})
-                    if (ImGui::Selectable(o, out == o)) setParam("output", o);
+                    if (preferenceSelectable(o, out == o)) setParam("output", o);
                 ImGui::EndCombo();
             }
             if (out == "alpha") {
@@ -3574,7 +3574,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             ImGui::SetNextItemWidth(140);
             if (kit::beginComboFlat("##clipto", clip.c_str())) {
                 for (const char* o : {"no clip", "bbox", "format", "union bbox", "intersection bbox"})
-                    if (ImGui::Selectable(o, clip == o)) setParam("clip_to", o);
+                    if (preferenceSelectable(o, clip == o)) setParam("clip_to", o);
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered())
@@ -3640,7 +3640,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 ImGui::SetNextItemWidth(82);
                 if (kit::beginComboFlat("##ftype", ft.c_str())) {
                     for (const char* o : {"linear", "smooth", "smooth0", "smooth1"})
-                        if (ImGui::Selectable(o, ft == o)) {
+                        if (preferenceSelectable(o, ft == o)) {
                             app.checkpoint();
                             itemSet("feather_type", o);
                         }
@@ -3851,7 +3851,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         ImGui::SetNextItemWidth(110);
         if (kit::beginComboFlat("##shoff", off.c_str())) {
             for (const char* o : {"centred", "start", "end"})
-                if (ImGui::Selectable(o, off == o)) setParam("shutter_offset", o);
+                if (preferenceSelectable(o, off == o)) setParam("shutter_offset", o);
             ImGui::EndCombo();
         }
         if (cs >= 0 && !layer && !stroke) {
@@ -3917,7 +3917,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 ImGui::SetNextItemWidth(120);
                 if (kit::beginComboFlat("##blend", b.c_str())) {
                     for (const char* o : blendModes(n))
-                        if (ImGui::Selectable(o, b == o)) {
+                        if (preferenceSelectable(o, b == o)) {
                             app.checkpoint();
                             itemSet("blend", o);
                         }
@@ -4004,7 +4004,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 if (node->type == "PlanarTracker") {
                     if (layer) continue;  // bakes points: shapes only
                     any = true;
-                    if (ImGui::Selectable((node->name + "  (planar: bakes the points)").c_str())) {
+                    if (preferenceSelectable((node->name + "  (planar: bakes the points)").c_str())) {
                         const json pk = node->params.data.value("keys", json::array());
                         auto hc = planar::homographyAt(pk, frame);
                         if (!hc || pk.empty()) {
@@ -4054,7 +4054,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 }
                 if (node->type != "Tracker") continue;
                 any = true;
-                if (ImGui::Selectable(node->name.c_str())) {
+                if (preferenceSelectable(node->name.c_str())) {
                     auto mm = trackerMatchMove(node.get(), frame);
                     if (mm.empty()) {
                         app.message(node->name + " has no solvable tracks (turn on T, R or S)");
@@ -4098,7 +4098,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             ImGui::SetNextItemWidth(120);
             if (kit::beginComboFlat("##stool", tool.c_str())) {
                 for (const char* o : {"paint", "eraser", "clone", "reveal", "repair", "blur", "sharpen", "smear", "dodge", "burn"})
-                    if (ImGui::Selectable(o, tool == o)) {
+                    if (preferenceSelectable(o, tool == o)) {
                         app.checkpoint();
                         itemSet("tool", o);
                     }
@@ -4173,7 +4173,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             ImGui::SetNextItemWidth(90);
             if (kit::beginComboFlat("##csource", src.c_str())) {
                 for (const char* o : {"bg", "bg1"})
-                    if (ImGui::Selectable(o, src == o)) {
+                    if (preferenceSelectable(o, src == o)) {
                         app.checkpoint();
                         itemSet("source", o);
                     }
@@ -4190,7 +4190,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             ImGui::SetNextItemWidth(90);
             if (kit::beginComboFlat("##ctmode", mode.c_str())) {
                 for (const char* o : {"relative", "absolute"})
-                    if (ImGui::Selectable(o, mode == o)) {
+                    if (preferenceSelectable(o, mode == o)) {
                         app.checkpoint();
                         itemSet("time_mode", o);
                     }
@@ -4237,7 +4237,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 ImGui::SetNextItemWidth(120);
                 if (kit::beginComboFlat("##btype", bt.c_str())) {
                     for (const char* o : {"centred", "inner", "outer"})
-                        if (ImGui::Selectable(o, bt == o)) {
+                        if (preferenceSelectable(o, bt == o)) {
                             app.checkpoint();
                             itemSet("blur_type", o);
                         }
@@ -4252,7 +4252,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 ImGui::SetNextItemWidth(120);
                 if (kit::beginComboFlat("##chan", ch.empty() ? "output" : ch.c_str())) {
                     for (const char* o : {"", "R", "G", "B", "A"})
-                        if (ImGui::Selectable(*o ? o : "output", ch == o)) {
+                        if (preferenceSelectable(*o ? o : "output", ch == o)) {
                             app.checkpoint();
                             if (*o) itemSet("channel", o);
                             else itemEdit([](json& x) { x.erase("channel"); });

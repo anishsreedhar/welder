@@ -3400,6 +3400,17 @@ void App::frameServerLoop(const RenderRequest& r, const std::vector<Node*>& writ
 
 // ------------------------------------------------------------------ files
 
+static void configureNewCompColor(Comp& comp) {
+    if(comp.project.settings.value("color_management",std::string())!="OCIO")return;
+    const auto config=color::configOf(&comp);if(!color::configError(config).empty())return;
+    const auto preferredView=comp.project.viewerView;
+    color::selectProjectConfig(comp,config);
+    const auto display=color::defaultDisplay(config);
+    const auto views=color::views(config,display);
+    if(preferredView=="Raw" || std::find(views.begin(),views.end(),preferredView)!=views.end())comp.project.viewerView=preferredView;
+    else if(preferredView=="sRGB" && std::find(views.begin(),views.end(),"Un-tone-mapped")!=views.end())comp.project.viewerView="Un-tone-mapped";
+}
+
 bool App::newComp() {
     json j = {{"strata", 1}, {"format", {{"width", 1920}, {"height", 1080}}}, {"frame_range", {1, 100}}, {"fps", 24},
               {"nodes", json::array()}};
@@ -3408,6 +3419,11 @@ bool App::newComp() {
         std::string config=preferences.value("ocio_config",std::string());if(config.empty())config=ocio?color::kDefaultConfig:"";
         j["project"]={{"color",{{"config",config},{"working",preferences.value("working_space",std::string("linear"))},
             {"integer",preferences.value("integer_transform",std::string("sRGB"))},{"view",preferences.value("viewer_transform",std::string("sRGB"))}}}};
+        j["project"]["settings"]={{"color_management",ocio?"OCIO":"Nuke"}};
+        for(const auto& [key,pref]:std::vector<std::pair<const char*,const char*>>{
+            {"thumbnail_space","thumbnail_transform"},{"integer16_space","integer16_transform"},
+            {"log_space","log_transform"},{"float_space","float_transform"}})
+            j["project"]["settings"][key]=preferences.value(pref,std::string());
     }
     // New comps are ACES: ACEScg working space, the ACES 2.0 SDR viewer.
     if (preferences.empty() && color::haveOCIO())
@@ -3415,6 +3431,7 @@ bool App::newComp() {
                                    {"integer", color::kSrgbTexture}, {"display", ""}, {"view", ""}}}};
     edit([this, j](Comp&) {
         comp = Comp::fromJson(j, fs::current_path());
+        configureNewCompColor(*comp);
         ++compRevision_;
         ++compLoads;
         selection.clear();
@@ -3428,6 +3445,7 @@ bool App::newComp() {
     });
     if (!comp) {  // first call from the constructor: apply right away
         comp = Comp::fromJson(j, fs::current_path());
+        configureNewCompColor(*comp);
         ++compRevision_;
         pending_.clear();
         viewEdits_ = 0;

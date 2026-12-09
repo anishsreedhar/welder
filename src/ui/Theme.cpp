@@ -24,12 +24,14 @@ ThemeColors& theme() {
     return t;
 }
 
+static ImFont *gBaseRegular=nullptr,*gBaseMedium=nullptr;
 static std::map<std::string, std::array<ImFont*,4>> gLabelFonts;
 static std::vector<std::string> gLabelFamilies = {"Roboto"};
 static std::map<std::string, std::array<SystemFontFace,4>> gLabelFaces;
 static std::set<std::pair<std::string,int>> gLabelRequested, gLabelFailed;
 static std::map<std::pair<std::filesystem::path,int>, ImFont*> gLoadedLabelFaces;
 void loadNodeLabelFonts() {
+    gBaseRegular=theme().regular;gBaseMedium=theme().medium;
     gLabelFonts.clear(); gLabelFamilies={"Roboto"};
     gLabelFaces.clear(); gLabelRequested.clear(); gLabelFailed.clear(); gLoadedLabelFaces.clear();
     for (auto& family : systemFontFamilies()) {
@@ -70,27 +72,49 @@ ImFont* preferenceFont(const std::string& family,int style) {
     style=std::clamp(style,0,3);auto i=gLabelFonts.find(family);
     if(i!=gLabelFonts.end() && i->second[style])return i->second[style];
     if(gLabelFaces.count(family) && !gLabelFailed.count({family,style}))gLabelRequested.insert({family,style});
-    return theme().regular;
+    return (style & 1) && gBaseMedium ? gBaseMedium : gBaseRegular;
 }
 ImU32 preferenceColor(const char* key,ImU32 fallback) {
     const auto& p=prefs::runtime();auto i=p.find(key);if(i==p.end()||!i->is_array()||i->size()!=4)return fallback;
     return ImGui::ColorConvertFloat4ToU32(ImVec4((*i)[0],(*i)[1],(*i)[2],(*i)[3]));
 }
+bool preferenceSelectable(const char* label,bool selected,ImGuiSelectableFlags flags,const ImVec2& size) {
+    const auto p=ImGui::GetCursorScreenPos();
+    const auto extent=ImVec2(size.x>0?size.x:ImGui::GetContentRegionAvail().x,size.y>0?size.y:ImGui::GetTextLineHeightWithSpacing());
+    const bool hot=!(flags & ImGuiSelectableFlags_Disabled) && (selected || (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(p,ImVec2(p.x+extent.x,p.y+extent.y))));
+    if (hot) ImGui::PushStyleColor(ImGuiCol_Text,preferenceColor("ui_highlight_text",IM_COL32(0,0,0,255)));
+    const bool hit=ImGui::Selectable(label,selected,flags,size);
+    if (hot) ImGui::PopStyleColor();
+    return hit;
+}
+bool preferenceSelectable(const char* label,bool* selected,ImGuiSelectableFlags flags,const ImVec2& size) {
+    const bool hit=preferenceSelectable(label,*selected,flags,size);
+    if (hit) *selected=!*selected;
+    return hit;
+}
 void applyPreferenceTheme(const App& app) {
     const auto& p=app.preferences;if(p.empty())return;auto& c=ImGui::GetStyle().Colors;
     auto set=[&](ImGuiCol id,const char* key){c[id]=ImGui::ColorConvertU32ToFloat4(preferenceColor(key,ImGui::ColorConvertFloat4ToU32(c[id])));};
-    set(ImGuiCol_WindowBg,"ui_background");set(ImGuiCol_ChildBg,"ui_background");set(ImGuiCol_PopupBg,"ui_base");
-    set(ImGuiCol_TitleBg,"ui_base");set(ImGuiCol_Text,"ui_label");set(ImGuiCol_Button,"ui_button");set(ImGuiCol_CheckMark,"ui_highlight");
-    set(ImGuiCol_SliderGrabActive,"ui_highlight");set(ImGuiCol_NavHighlight,"ui_highlight");
-    theme().canvas=preferenceColor("graph_color",theme().canvas);theme().tileText=preferenceColor("node_text",theme().tileText);
-    theme().text=preferenceColor("ui_label",theme().text);theme().accent=preferenceColor("ui_highlight",theme().accent);
+    for (auto id : {ImGuiCol_WindowBg, ImGuiCol_ChildBg, ImGuiCol_DockingEmptyBg}) set(id,"ui_background");
+    for (auto id : {ImGuiCol_FrameBg, ImGuiCol_PopupBg, ImGuiCol_TitleBg, ImGuiCol_TitleBgActive,
+                    ImGuiCol_TitleBgCollapsed, ImGuiCol_MenuBarBg, ImGuiCol_Tab, ImGuiCol_TabDimmed}) set(id,"ui_base");
+    set(ImGuiCol_Text,"ui_label"); set(ImGuiCol_Button,"ui_button");
+    for (auto id : {ImGuiCol_ButtonHovered, ImGuiCol_ButtonActive, ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive,
+                    ImGuiCol_SliderGrabActive, ImGuiCol_NavHighlight, ImGuiCol_CheckMark, ImGuiCol_SeparatorActive,
+                    ImGuiCol_ResizeGripActive, ImGuiCol_DockingPreview, ImGuiCol_TextSelectedBg}) set(id,"ui_highlight");
+    theme().canvas=preferenceColor("graph_color",theme().canvas); theme().tileText=preferenceColor("node_text",theme().tileText);
+    theme().text=theme().value=preferenceColor("ui_label",theme().text);
+    theme().accent=preferenceColor("ui_highlight",theme().accent);
+    theme().accentDim=(theme().accent & 0xffffff) | (70u << 24);
+    theme().bg=theme().frame=theme().segment=preferenceColor("ui_base",theme().bg);
+    theme().card=preferenceColor("ui_button",theme().card);
+
 }
 ImFont* timelineReferenceFont(){
-    const auto it=gLabelFonts.find("Verdana");
-    if(it!=gLabelFonts.end() && it->second[0])return it->second[0];
-    if(gLabelFaces.count("Verdana") && !gLabelFailed.count({"Verdana",0}))gLabelRequested.insert({"Verdana",0});
-    return theme().regular;
+    const auto& p=prefs::runtime();
+    return preferenceFont(p.value("ui_font",std::string("Verdana")),(p.value("ui_font_bold",false)?1:0)+(p.value("ui_font_italic",false)?2:0));
 }
+
 ImFont* nodeLabelFont(const Node* n) {
     const std::string family=n->ui.value("note_font",prefs::runtime().value("graph_font",std::string("Verdana")));
     const int style = (n->ui.value("note_bold",prefs::runtime().value("graph_bold",false))?1:0)+(n->ui.value("note_italic",prefs::runtime().value("graph_italic",false))?2:0);

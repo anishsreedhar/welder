@@ -2,6 +2,8 @@
 #include "Color.h"
 
 #include <algorithm>
+#include <atomic>
+#include <tuple>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -18,6 +20,7 @@ namespace OCIO = OCIO_NAMESPACE;
 namespace strata::color {
 
 std::string configOf(const Comp* c) {
+    if(c && c->project.settings.contains("color_management") && c->project.settings["color_management"]=="Nuke") return "nuke-default";
     return c && !c->project.ocioConfig.empty() ? c->project.ocioConfig : std::string(kDefaultConfig);
 }
 std::string workingOf(const Comp* c) {
@@ -30,6 +33,7 @@ std::string defaultIntegerSpace(const Comp* c) {
 namespace {
 
 std::mutex gM;
+std::atomic<unsigned long long> reloadSerial{0};
 
 float srgbDecode(float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); }
 float srgbEncode(float v) {
@@ -92,6 +96,7 @@ std::map<std::string, std::pair<OCIO::ConstConfigRcPtr, std::string>>& configs()
 
 // Loaded configs, by path / URI (errors remembered too).
 OCIO::ConstConfigRcPtr cfg(const std::string& path, std::string* err) {
+    if(path=="nuke-default") return nullptr;
     std::lock_guard<std::mutex> l(gM);
     auto& m = configs();
     auto it = m.find(path);
@@ -107,6 +112,23 @@ OCIO::ConstConfigRcPtr cfg(const std::string& path, std::string* err) {
     }
     if (!it->second.first && err) *err = "OCIO config " + path + ": " + it->second.second;
     return it->second.first;
+}
+
+// Preserve native spellings from existing comps when a real OCIO config is enabled.
+// Config-defined names and roles win; only otherwise use the equivalent native space.
+std::string ocioSpace(const OCIO::ConstConfigRcPtr& config, const std::string& name) {
+    if(auto space=config->getColorSpace(name.c_str()))return space->getName();
+    const int kind=builtinKind(name);
+    std::vector<const char*> aliases;
+    if(kind==0)aliases={kLinearRec709,"Utility - Linear - sRGB","Utility - Linear - Rec.709"};
+    if(kind==1)aliases={kSrgbTexture,"Utility - sRGB - Texture","sRGB - Texture"};
+    if(kind==2)aliases={"Raw","Utility - Raw","data"};
+    if(kind==3)aliases={"ACES2065-1","ACES - ACES2065-1","aces_interchange"};
+    if(kind==4)aliases={"Utility - Rec.709 - Camera","Rec.709 - Camera"};
+    if(kind==10)aliases={"Gamma 1.8 Rec.709 - Texture","Utility - Gamma 1.8 - Rec.709 - Texture"};
+    if(kind==11)aliases={"Gamma 2.2 Rec.709 - Texture","Utility - Gamma 2.2 - Rec.709 - Texture"};
+    for(const char* alias:aliases)if(auto space=config->getColorSpace(alias))return space->getName();
+    return name;
 }
 
 class OcioTransform : public Transform {
@@ -168,6 +190,50 @@ bool haveOCIO() {
 #endif
 }
 
+std::vector<BuiltinConfigInfo> builtinConfigs() {
+    std::vector<BuiltinConfigInfo> result;
+#ifdef STRATA_HAVE_OCIO
+    const auto& registry = OCIO::BuiltinConfigRegistry::Get();
+    for (size_t i=0; i<registry.getNumBuiltinConfigs(); ++i) {
+        const std::string name=registry.getBuiltinConfigName(i);
+        const auto acesStart=name.find("_aces-v"), versionStart=name.find("-config-v");
+        std::string label=registry.getBuiltinConfigUIName(i);
+        if(acesStart!=std::string::npos && versionStart!=std::string::npos) {
+            const auto first=acesStart+7;
+            const auto version=versionStart+9;
+            label="ACES "+name.substr(first,name.find('_',first)-first)+" / "+
+                  (name.rfind("studio-",0)==0?"Studio":"CG")+" ("+name.substr(version,acesStart-version)+")";
+        }
+        result.push_back({"ocio://"+name,label,registry.isBuiltinConfigRecommended(i)});
+    }
+#endif
+    return result;
+}
+std::string configVersion(const std::string& config) {
+#ifdef STRATA_HAVE_OCIO
+    if (auto c=cfg(config,nullptr)) return std::to_string(c->getMajorVersion())+"."+std::to_string(c->getMinorVersion());
+#else
+    (void)config;
+#endif
+    return "";
+}
+
+std::string projectFileSpace(const Comp* c, const std::string& kind, const std::string& fallback) {
+    if (!c) return fallback;
+    const auto it = c->project.settings.find(kind);
+    return it != c->project.settings.end() && it->is_string() && !it->get<std::string>().empty() ? it->get<std::string>() : fallback;
+}
+void reloadConfig(const std::string& config) {
+    std::lock_guard<std::mutex> lock(gM);
+#ifdef STRATA_HAVE_OCIO
+    configs().erase(config);
+    tcache().clear();
+#else
+    (void)config;
+#endif
+    ++reloadSerial;
+}
+
 std::string configError(const std::string& config) {
 #ifdef STRATA_HAVE_OCIO
     std::string err;
@@ -197,6 +263,8 @@ std::vector<SpaceInfo> spaces(const std::string& config) {
     v.push_back({kLinearRec709, "Utility", "", {"lin_rec709"}});
     v.push_back({kSrgbTexture, "Utility", "", {"srgb_texture"}});
     v.push_back({"Raw", "Utility", "", {}});
+    for (const char* name : {"rec709", "Cineon", "Gamma1.8", "Gamma2.2", "Gamma2.4", "Gamma2.6", "Gamma2.8", "ACES2065-1"})
+        v.push_back({name, "Native", "", {}});
     return v;
 }
 
@@ -209,6 +277,7 @@ std::vector<std::string> displays(const std::string& config) {
     (void)config;
     v.push_back("sRGB - Display");
 #endif
+    if(v.empty() && config=="nuke-default")v.push_back("sRGB - Display");
     return v;
 }
 
@@ -222,6 +291,7 @@ std::vector<std::string> views(const std::string& config, const std::string& d) 
     (void)d;
     v.push_back("Un-tone-mapped");
 #endif
+    if(v.empty() && config=="nuke-default")v.push_back("Un-tone-mapped");
     return v;
 }
 
@@ -258,7 +328,7 @@ std::string defaultView(const std::string& config, const std::string& d) {
 std::string canonical(const std::string& config, const std::string& space) {
 #ifdef STRATA_HAVE_OCIO
     if (auto c = cfg(config, nullptr)) {
-        auto cs = c->getColorSpace(space.c_str());  // names, aliases and roles
+        auto cs = c->getColorSpace(ocioSpace(c,space).c_str());  // names, aliases and roles
         return cs ? cs->getName() : "";
     }
 #else
@@ -268,25 +338,54 @@ std::string canonical(const std::string& config, const std::string& space) {
     return k==0?kLinearRec709:k==1?kSrgbTexture:k==2?"Raw":k==3?"ACES2065-1":k>=0?space:"";
 }
 
+void selectProjectConfig(Comp& comp, const std::string& config) {
+    if(!haveOCIO())throw RenderError("OpenColorIO is not available in this build");
+    const auto error=configError(config);if(!error.empty())throw RenderError(error);
+    auto resolve=[&](const std::string& current,const char* role,const std::string& fallback){
+        if(!current.empty() && !canonical(config,current).empty())return current;
+        if(!canonical(config,role).empty())return std::string(role);
+        return fallback;
+    };
+    const auto available=spaces(config);
+    comp.project.workingSpace=resolve(comp.project.workingSpace,"scene_linear",available.empty()?kLinearRec709:available.front().name);
+    comp.project.integerSpace=resolve(comp.project.integerSpace,"matte_paint",resolve("","color_picking",comp.project.workingSpace));
+    for(const auto& [key,role,fallback]:std::vector<std::tuple<std::string,const char*,std::string>>{
+        {"thumbnail_space","color_picking",comp.project.integerSpace},
+        {"integer16_space","texture_paint",comp.project.integerSpace},
+        {"log_space","compositing_log",comp.project.workingSpace},
+        {"float_space","scene_linear",comp.project.workingSpace}}) {
+        const auto it=comp.project.settings.find(key);
+        const auto current=it!=comp.project.settings.end()&&it->is_string()?it->get<std::string>():std::string();
+        comp.project.settings[key]=resolve(current,role,fallback);
+    }
+    comp.project.ocioConfig=config;comp.project.settings["color_management"]="OCIO";
+    comp.project.viewerDisplay.clear();comp.project.viewerView.clear();
+}
+
 TransformPtr convert(const std::string& config, const std::string& src, const std::string& dst, std::string* err) {
     if (src == dst) return identityT();
     const int builtinSource=builtinKind(src),builtinDest=builtinKind(dst);
-    if((builtinSource>=4 || builtinDest>=4) && builtinSource>=0 && builtinDest>=0)return std::make_shared<BuiltinTransform>(builtinSource,builtinDest);
 #ifdef STRATA_HAVE_OCIO
     if (auto c = cfg(config, err)) {
-        if (!c->getColorSpace(src.c_str())) {
+        const std::string source=ocioSpace(c,src), destination=ocioSpace(c,dst);
+        // A supplied config's definitions take precedence over native shorthand curves.
+        if((!c->getColorSpace(source.c_str()) || !c->getColorSpace(destination.c_str())) && builtinSource>=0 && builtinDest>=0) {
+            if(builtinSource==builtinDest || builtinSource==2 || builtinDest==2)return identityT();
+            return std::make_shared<BuiltinTransform>(builtinSource,builtinDest);
+        }
+        if (!c->getColorSpace(source.c_str())) {
             if (err) *err = "unknown colour space '" + src + "'";
             return nullptr;
         }
-        if (!c->getColorSpace(dst.c_str())) {
+        if (!c->getColorSpace(destination.c_str())) {
             if (err) *err = "unknown colour space '" + dst + "'";
             return nullptr;
         }
-        return cached("cs|" + config + "|" + src + "|" + dst, [&] { return c->getProcessor(src.c_str(), dst.c_str()); },
+        return cached("cs|" + config + "|" + src + "|" + dst, [&] { return c->getProcessor(source.c_str(), destination.c_str()); },
                       err);
     }
 #endif
-    int a = builtinKind(src), b = builtinKind(dst);
+    int a = builtinSource, b = builtinDest;
     if (a < 0 || b < 0) {
         if (err) *err = "unknown colour space '" + (a < 0 ? src : dst) + "' (no OpenColorIO)";
         return nullptr;
@@ -300,7 +399,7 @@ TransformPtr convertWithContext(const std::string& config,const std::string& src
     if(!vars.empty())if(auto c=cfg(config,err)){
         auto context=c->getCurrentContext()->createEditableCopy();std::string key="context|"+config+"|"+src+"|"+dst;
         for(const auto& [k,v]:vars){context->setStringVar(k.c_str(),v.c_str());key+='|'+k+'='+v;}
-        return cached(key,[&]{return c->getProcessor(context,src.c_str(),dst.c_str());},err);
+        return cached(key,[&]{return c->getProcessor(context,ocioSpace(c,src).c_str(),ocioSpace(c,dst).c_str());},err);
     }
 #else
     (void)vars;
@@ -310,12 +409,13 @@ TransformPtr convertWithContext(const std::string& config,const std::string& src
 
 TransformPtr display(const std::string& config, const std::string& src, const std::string& d, const std::string& v,
                      bool inverse, std::string* err) {
+    if(config=="nuke-default")return inverse ? convert(config,kSrgbTexture,src,err) : convert(config,src,kSrgbTexture,err);
 #ifdef STRATA_HAVE_OCIO
     if (auto c = cfg(config, err)) {
         return cached("dv|" + config + "|" + src + "|" + d + "|" + v + (inverse ? "|inv" : ""),
                       [&] {
                           auto t = OCIO::DisplayViewTransform::Create();
-                          t->setSrc(src.c_str());
+                          t->setSrc(ocioSpace(c,src).c_str());
                           t->setDisplay(d.c_str());
                           t->setView(v.c_str());
                           t->setDirection(inverse ? OCIO::TRANSFORM_DIR_INVERSE : OCIO::TRANSFORM_DIR_FORWARD);
@@ -338,8 +438,8 @@ TransformPtr look(const std::string& config, const std::string& src, const std::
         return cached("lk|" + config + "|" + src + "|" + dst + "|" + lk + (inverse ? "|inv" : ""),
                       [&] {
                           auto t = OCIO::LookTransform::Create();
-                          t->setSrc(src.c_str());
-                          t->setDst(dst.c_str());
+                          t->setSrc(ocioSpace(c,src).c_str());
+                          t->setDst(ocioSpace(c,dst).c_str());
                           t->setLooks(lk.c_str());
                           t->setDirection(inverse ? OCIO::TRANSFORM_DIR_INVERSE : OCIO::TRANSFORM_DIR_FORWARD);
                           return c->getProcessor(t);
@@ -455,7 +555,7 @@ void apply(const Transform& t, Image& img, bool unpremult) {
 std::shared_ptr<const GpuShader> gpuDisplay(const std::string& config, const std::string& src, const std::string& d,
                                             const std::string& v, std::string* err) {
 #ifdef STRATA_HAVE_OCIO
-    std::string key = config + "|" + src + "|" + d + "|" + v;
+    std::string key = std::to_string(reloadSerial.load()) + "|" + config + "|" + src + "|" + d + "|" + v;
     static std::map<std::string, std::shared_ptr<const GpuShader>> cache;
     {
         std::lock_guard<std::mutex> l(gM);
@@ -467,7 +567,7 @@ std::shared_ptr<const GpuShader> gpuDisplay(const std::string& config, const std
     auto s = std::make_shared<GpuShader>();
     try {
         auto t = OCIO::DisplayViewTransform::Create();
-        t->setSrc(src.c_str());
+        t->setSrc(ocioSpace(c,src).c_str());
         t->setDisplay(d.c_str());
         t->setView(v.c_str());
         auto proc = c->getProcessor(t);

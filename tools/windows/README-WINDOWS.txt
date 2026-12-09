@@ -815,9 +815,11 @@ THE EDITOR
 
   COLOUR (OpenColorIO, ACES)
     Project Settings > Color: the OCIO config (built-in ACES studio config,
-    or your own .ocio), the working space (new comps: ACEScg), the default
-    space of 8/10/16-bit files and movies, and the viewer's display / view
-    (ACES 2.0 SDR by default; also in the viewer toolbar). Read and Write
+    or your own .ocio), the working space, the default file transforms,
+    and the viewer's display / view (also in the viewer toolbar). Existing
+    comps retain their saved working space and display settings. The ACES
+    menu lists configs supplied by the installed OpenColorIO library;
+    legacy configs are grouped separately. Read and Write
     nodes have a colorspace (type in the list to filter); "raw" skips it.
     Nodes: OCIOColorSpace, OCIODisplay, OCIOLookTransform, OCIOFileTransform
     (.cube / .3dl / .cdl / .clf LUTs), OCIOCDLTransform, Log2Lin (Cineon log

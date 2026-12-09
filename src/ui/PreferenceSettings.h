@@ -1,5 +1,7 @@
 // Persistent, validated application preferences. UI edits a draft until OK.
 #pragma once
+#include <cctype>
+#include <sstream>
 #include "core/Params.h"
 #include <algorithm>
 #include <cmath>
@@ -16,6 +18,7 @@ inline json defaults() {
          {"channel_warning", 1023},
          {"color_mode", "Welder"},
          {"ocio_config", ""},
+         {"ocio_config_paths", json::array()},
          {"working_space", "linear"},
          {"viewer_transform", "sRGB"},
          {"thumbnail_transform", "sRGB"},
@@ -292,6 +295,7 @@ inline bool supported(const std::string &key) {
                                                "channel_warning",
                                                "color_mode",
                                                "ocio_config",
+                                               "ocio_config_paths",
                                                "working_space",
                                                "viewer_transform",
                                                "integer_transform",
@@ -390,7 +394,29 @@ inline bool supported(const std::string &key) {
                                                "mcp_enabled",
                                                "mcp_port",
                                                "mcp_remote"};
+    static const std::set<std::string> appearance = {
+        "ui_highlight_text", "animated_color", "playhead_color", "inout_color",
+        "curve_unselected", "curve_part_selected", "curve_selected", "curve_timeline", "curve_text", "curve_shadow",
+        "curve_time_label", "curve_project", "node_input_selected", "node_gl", "name_background", "overlay_color", "elbow_color",
+        "deep_arrow", "expression_arrow", "link_arrow", "expression_arrows", "link_arrows", "output_arrow_length",
+        "pick_arrow_heads", "pick_elbows", "insert_near_middle", "graph_highlight_running", "bbox_warning", "bbox_threshold",
+        "bbox_highlight", "bbox_line"
+    };
+    if (appearance.count(key)) return true;
     return keys.count(key) != 0;
+}
+// Node colors are matched by node type before category. Artist-entered names are
+// case insensitive; unmatched types use All Others, including with autocolor enabled.
+inline json nodeColor(const json& settings, const std::string& type, const std::string& category) {
+    auto lower = [](std::string text) { for (auto& c : text) c = (char)std::tolower((unsigned char)c); return text; };
+    if (settings.value("node_autocolor", true))
+        for (const auto& target : {lower(type), lower(category)})
+            for (const auto& row : settings.at("node_colors")) {
+                std::istringstream tokens(row.value("match", std::string()));
+                std::string token;
+                while (tokens >> token) if (lower(token) == target) return row.at("color");
+            }
+    return settings.at("node_other");
 }
 inline json &runtime() {
     static json value = defaults();
@@ -436,6 +462,9 @@ inline json normalize(const json &input) {
     clamp("arrow_head_length", 1, 40);
     clamp("arrow_head_width", 1, 40);
     clamp("arrow_width", .5, 10);
+    clamp("name_background", 0, 1);
+    clamp("curves_visible", 1, 10000);
+    clamp("bbox_threshold", 0, 100);
     clamp("dot_size", .25, 4);
     clamp("snap_threshold", 0, 50);
     clamp("channel_warning", 1, 65535);

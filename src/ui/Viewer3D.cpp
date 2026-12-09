@@ -865,6 +865,7 @@ struct RenderJob {
     int fw = 1, fh = 1;
     float fbs = 1;
     int display = 6;
+    ImVec4 wireColor{.7f,.7f,.7f,1};
     bool grid = true;
     std::vector<JobObj> objs;
     LineBatch lines, pts, cloud;
@@ -1006,7 +1007,7 @@ void renderJob(const ImDrawList*, const ImDrawCmd* cmd) {
                 if (J.display != 4 && !o.selected) continue;
                 pUniform1i(G.mMode, 0);
                 if (o.selected) pUniform4f(G.mColor, 0.27f, 1.0f, 0.55f, 1);
-                else pUniform4f(G.mColor, 0.08f, 0.12f, 0.35f, 1);
+                else pUniform4f(G.mColor,J.wireColor.x,J.wireColor.y,J.wireColor.z,J.wireColor.w);
                 glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
                 glDrawArrays(GL_TRIANGLES, 0, mb.count);
                 glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -1349,12 +1350,12 @@ void drawViewer3DToolbar(App& app, UiState& ui) {
     ImGui::SetNextItemWidth(130);
     if (ImGui::BeginCombo("##view3d", s.view.c_str())) {
         for (const char* o : {"persp", "top", "front", "side"})
-            if (ImGui::Selectable(o, s.view == o)) s.view = o;
+            if (preferenceSelectable(o, s.view == o)) s.view = o;
         Node* vn = app.node(app.viewed);
         auto sd = geo::viewerScene(*app.comp, vn, app.frame, &app.uiEngine());
         if (!sd.cameras.empty()) ImGui::Separator();
         for (auto& c : sd.cameras)
-            if (ImGui::Selectable(c.node->name.c_str(), s.view == c.node->name)) s.view = c.node->name;
+            if (preferenceSelectable(c.node->name.c_str(), s.view == c.node->name)) s.view = c.node->name;
         ImGui::EndCombo();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("view: persp / top / front / side, or look through a camera");
@@ -1807,6 +1808,7 @@ void drawViewer3DPane(App& app, UiState& ui, ImVec2 p0, ImVec2 size, bool intera
     job->fw = std::max(1, (int)std::lround(size.x * job->fbs));
     job->fh = std::max(1, (int)std::lround(size.y * job->fbs));
     job->display = s.display;
+    job->wireColor=ImGui::ColorConvertU32ToFloat4(preferenceColor("node_gl",IM_COL32(180,180,180,255)));
     job->grid = s.showGrid;
     for (auto& o : sd.objects) {
         if (!o.mesh || !o.mesh->triangles()) continue;
