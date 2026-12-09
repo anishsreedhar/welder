@@ -1,3 +1,4 @@
+#include "core/Reference.h"
 #include "io/MovieIO.h"
 #include "core/ScriptApi.h"
 // Properties bin: a stack of node panels (most recent on top), as is standard.
@@ -20,6 +21,7 @@
 #include "nodes/BlenderNode.h"
 #include "nodes/Cryptomatte.h"
 #include "nodes/Geo.h"
+#include "nodes/GeoExchange.h"
 #include "nodes/Scene3D.h"
 #include "nodes/SceneImport.h"
 #include "nodes/MLNodes.h"
@@ -2175,6 +2177,14 @@ void knobBody(Ctx& c, const KnobDef& k) {
             if (idx < k.options.size()) cur = k.options[idx];
         }
         std::vector<std::string> opts = k.options.empty() ? c.node->knobChoices(k.name) : k.options;
+        if (c.node->type == "Cryptomatte" && k.name == "layer") {
+            if (Node* in = c.node->input(0)) {
+                const auto info = c.app.nodeInfo(in->name);
+                for (const auto& layer : crypto::layerNames(info.channels, crypto::declaredLayers(info.metadata)))
+                    if (std::find(opts.begin(), opts.end(), layer) == opts.end()) opts.push_back(layer);
+            }
+            if (std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
+        }
         if (((c.node->type == "ColorCorrect" || c.node->type=="Grade") && (k.name == "mask_channel" || k.name == "unpremult")) || (c.node->type == "Merge" && k.name == "mask_channel")) {
             opts = {"none", "R", "G", "B", "A"};
             const int input = k.name == "mask_channel" ? (c.node->type == "Merge"?2:1) : 0;
@@ -2567,23 +2577,24 @@ void knobBody(Ctx& c, const KnobDef& k) {
         } else if (pick) {
             std::string name = c.node->name, key = k.name;
             App* app = &c.app;
-            bool saving = c.node->type == "Write" && k.name!="audio_file";
+            bool saving = (c.node->type == "Write" && k.name!="audio_file") || (c.node->type == "WriteGeo" && k.name == "file");
             std::string cur = c.node->comp ? c.node->comp->resolvePath(p.str(k.name)) : p.str(k.name);
             std::string dir = cur.empty() ? "" : std::filesystem::path(cur).parent_path().string();
             openFileDialog(c.ui,k.name=="audio_file"?"Audio File":saving?"Write to":"Read file",saving,
-                           c.node->type == "BlenderRender" ? (key == "file" ? std::vector<std::string>{".blend"}
+                           c.node->type == "WriteGeo" && key == "file" ? std::vector<std::string>{".abc", ".usd", ".usda", ".usdc", ".usdz", ".blend", ".fbx"}
+                           : c.node->type == "BlenderRender" || c.node->type == "WriteGeo" ? (key == "file" ? std::vector<std::string>{".blend"}
 #ifdef _WIN32
                                                                              : std::vector<std::string>{".exe"})
 #else
                                                                              : std::vector<std::string>{})
 #endif
                            : k.name=="audio_file" ? std::vector<std::string>{".wav",".aif",".aiff",".mp3",".aac",".m4a",".flac",".mov",".mp4"}
-                           : c.node->type == "ReadGeo"     ? std::vector<std::string>{".obj"}
+                           : c.node->type == "ReadGeo"     ? std::vector<std::string>{".obj", ".abc", ".usd", ".usda", ".usdc", ".usdz", ".fbx", ".glb", ".gltf"}
                            : c.node->type == "ReadSplat" ? std::vector<std::string>{".ply"}
                            : c.node->type == "OCIOFileTransform"
                                ? std::vector<std::string>{".cube", ".3dl", ".csp", ".spi1d", ".spi3d", ".spimtx", ".cc",
                                                           ".ccc", ".cdl", ".clf", ".ctf", ".lut", ".itx", ".look", ".mga", ".vf"}
-                               : std::vector<std::string>{".exr", ".dpx", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr",
+                               : std::vector<std::string>{".exr", ".dpx", ".cin", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr",
                                                           ".mov", ".mp4", ".mkv", ".avi", ".mxf", ".m4v", ".webm", ".mts"},
                            [app, name, key](const std::string& path) {
                                app->checkpoint();
@@ -3736,7 +3747,14 @@ void infoKnob(Ctx& c, const KnobDef& k) {
         }
         return;
     }
-    if (k.info == "pointmesh") {  // PointsToMesh: what it built, or why not
+    if (k.info == "writegeo") {  // WriteGeo: the last export
+        const std::string st = geoexchange::status(c.node);
+        if (st.rfind("error: ", 0) == 0) ImGui::TextColored(ImVec4(1, .5f, .45f, 1), "%s", st.substr(7).c_str());
+        else if (!st.empty()) ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.5f, 1), "%s", st.c_str());
+        else ImGui::TextDisabled("Export renders the frames and writes the file through Blender.");
+        return;
+    }
+    if (k.info == "pointmesh" || k.info == "readgeo") {  // PointsToMesh / ReadGeo: what it built, or why not
         std::string st = geo::meshStatus(c.node, c.app.frame);
         if (st.rfind("error: ", 0) == 0) ImGui::TextColored(ImVec4(1, .5f, .45f, 1), "%s", st.substr(7).c_str());
         else if (!st.empty()) ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.5f, 1), "%s", st.c_str());
@@ -3966,6 +3984,76 @@ void buttonAction(Ctx& c, const std::string& action) {
         change(c, "reference_frame", [fr](json& j) { j = fr; });
         return;
     }
+    if (action == "readgeo_reload") {  // ReadGeo: read the file again (through Blender too)
+        const std::string p = c.node->params.str("file", "");
+        if (!p.empty() && c.node->comp) geoexchange::forget(c.node->comp->resolvePath(p));
+        const std::string nm = c.node->name;
+        c.app.edit([nm](Comp& comp) {
+            if (Node* n = comp.find(nm)) {
+                n->params.data["reload"] = n->params.data.value("reload", 0) + 1;  // a new mesh key
+                n->paramsChanged();
+            }
+        });
+        c.app.clearCaches();
+        return;
+    }
+    if (action == "readgeo_import") {  // ReadGeo: Camera and Light nodes for the file's cameras and lights
+        const std::string p = c.node->params.str("file", "");
+        const std::string path = p.empty() || !c.node->comp ? p : c.node->comp->resolvePath(p);
+        if (path.empty() || !geoexchange::viaBlender(path)) {
+            c.app.message(c.node->name + ": cameras and lights come from Alembic, USD, FBX and glTF files");
+            return;
+        }
+        std::string err;
+        auto im = geoexchange::import(path, &err);
+        if (!im) {
+            c.app.message(c.node->name + ": " + err);
+            return;
+        }
+        if (im->cameras.empty() && im->lights.empty()) {
+            c.app.message(c.node->name + ": the file has no cameras or lights");
+            return;
+        }
+        struct Made {
+            std::string type, name;
+            json params;
+        };
+        std::vector<Made> made;
+        for (auto& cam : im->cameras) made.push_back({"Camera", cam.value("name", std::string("Camera")), geoexchange::cameraNodeParams(cam)});
+        for (auto& l : im->lights) made.push_back({"Light", l.value("name", std::string("Light")), geoexchange::lightNodeParams(l)});
+        const double x0 = c.node->ui.value("x", 0.0), y0 = c.node->ui.value("y", 0.0);
+        const std::string src = c.node->name;
+        App* app = &c.app;
+        app->checkpoint();
+        app->edit([app, made, x0, y0, src](Comp& comp) {
+            app->selection.clear();
+            // a row below the ReadGeo, lowered until no node is in the way of any of it
+            auto clear = [&](double y) {
+                for (auto& o : comp.nodes) {
+                    const double ox = o->ui.value("x", 0.0), oy = o->ui.value("y", 0.0);
+                    if (std::fabs(oy - y) >= 70) continue;
+                    for (size_t k = 0; k < made.size(); ++k)
+                        if (std::fabs(ox - (x0 + 130.0 * k)) < 150) return false;
+                }
+                return true;
+            };
+            double y = y0 + 80;
+            for (int tries = 0; tries < 200 && !clear(y); ++tries) y += 35;
+            int i = 0;
+            for (auto& m : made) {
+                std::string base;  // the file's name, as a node name
+                for (char ch : m.name) base += std::isalnum((unsigned char)ch) ? ch : '_';
+                if (base.empty() || std::isdigit((unsigned char)base[0])) base = m.type + base;
+                json uij = {{"x", x0 + 130.0 * i}, {"y", y}};
+                Node* n = comp.addNode(m.type, base, m.params, uij);
+                app->selection.insert(n->name);
+                ++i;
+            }
+            app->message(src + ": added " + std::to_string(made.size()) + " node" + (made.size() == 1 ? "" : "s") +
+                         " for the file's cameras and lights (keyed per frame)");
+        });
+        return;
+    }
     if (action == "scene3d_import") {  // Scene3D: a camera and points from an FBX / Alembic file
         App* a = &c.app;
         std::string nm = c.node->name;
@@ -4132,6 +4220,32 @@ void buttonAction(Ctx& c, const std::string& action) {
         else c.app.startStabilizing(c.node->name);
         return;
     }
+    if (action == "ref_reload" || action == "ref_publish" || action == "ref_local") {  // referenced groups (core/Reference.h)
+        const std::string name = c.node->name;
+        App* app = &c.app;
+        c.app.checkpoint();
+        c.app.edit([name, action, app](Comp& comp) {
+            Node* g = comp.find(name);
+            if (!g) return;
+            std::string err, path;
+            int version = 0;
+            if (action == "ref_reload") {
+                if (refs::reload(comp, g, &err))
+                    app->message(name + ": loaded " + g->params.str("ref_loaded_file") + " (version " + std::to_string((int)g->params.num("ref_loaded", 0)) + ")");
+                else app->message(name + ": " + err);
+            } else if (action == "ref_publish") {
+                if (refs::publish(comp, g, &path, &version, &err))
+                    app->message(name + ": published version " + std::to_string(version) + " to " + path);
+                else app->message(name + ": " + err);
+            } else {
+                refs::makeLocal(g);
+                app->message(name + ": now local (no longer follows a reference file)");
+            }
+        });
+        c.app.clearCaches();
+        c.app.requestView();
+        return;
+    }
     if (action == "write_render") {  // the classic Render dialog, for this Write
         openRenderDialog(c.app, c.ui, false, {c.node->name});
         return;
@@ -4194,7 +4308,7 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
         auto optionLabel=[&](const std::string& name,const std::string& value){
             if(name=="file_type" && (value=="mp4" || value=="avi" || value=="mkv"))return std::string("mov");
             if(name=="datatype")return value=="float"?std::string("32 bit float"):std::string("16 bit half");
-            if(name=="bit_depth")return (value=="default"?(ext=="png"?"8":ext=="dpx"?"10":"16"):value)+(value=="32 float"?"":" bit");
+            if(name=="bit_depth")return (value=="default"?(ext=="png"?"8":ext=="dpx" || ext=="cin"?"10":"16"):value)+(value=="32 float"?"":" bit");
             if(name=="compression"){static const std::map<std::string,std::string> labels={{"none","none"},{"zips","Zip (1 scanline)"},{"zip","Zip (16 scanlines)"},{"piz","PIZ Wavelet (32 scanlines)"},{"rle","RLE"},{"b44","B44"},{"b44a","B44A"},{"dwaa","DWAA"},{"dwab","DWAB"},{"pxr24","PXR24"}};if(labels.count(value))return labels.at(value);}
             if(name=="metadata"){static const std::map<std::string,std::string> labels={{"none","no metadata"},{"default","default metadata"},{"default and exr","default metadata and exr/*"},{"all except input","all metadata except input/*"},{"all","all metadata"},{"timecode only","timecode only"}};if(labels.count(value))return labels.at(value);}
             if(name=="interleave")return value=="all"?std::string("channels, layers and views"):value=="views"?std::string("channels and layers"):std::string("channels");
@@ -4229,7 +4343,7 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
             if(k.type==Knob::Choice){
                 ImGui::PushID(name);label(k);const auto raw=getString(c.node,k.name,k.def.is_string()?k.def.get<std::string>():"");
                 std::vector<std::pair<std::string,std::string>> options;for(const auto& v:k.options)options.emplace_back(v,optionLabel(name,v));
-                combo("##choice",optionLabel(name,raw),k.width>0?k.width:140,options,[&](const std::string& value){set(name,value);},[&](const std::string& value){return k.name!="file_type" || value.empty() || value=="null" || value=="exr" || value=="dpx" || value=="hdr" || value=="jpeg" || value=="mov" || value=="mp4" || value=="mxf" || value=="png" || value=="targa" || value=="tiff" || value=="bmp" || value=="mkv" || value=="avi";});
+                combo("##choice",optionLabel(name,raw),k.width>0?k.width:140,options,[&](const std::string& value){set(name,value);},[&](const std::string& value){return k.name!="file_type" || value.empty() || value=="null" || value=="exr" || value=="dpx" || value=="cin" || value=="hdr" || value=="jpeg" || value=="mov" || value=="mp4" || value=="mxf" || value=="png" || value=="targa" || value=="tiff" || value=="bmp" || value=="mkv" || value=="avi";});
                 ImGui::PopID();return;
             }
             knob(c,k);
@@ -4260,6 +4374,9 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
             kit::rowLabel("data type");std::vector<std::pair<std::string,std::string>> opts={{"8","8 bit"},{"16","16 bit"}};const std::string v=c.node->params.str("bit_depth","default")=="16"?"16":"8";combo("##pngDepth",v+" bit",65,opts,[&](const std::string& value){set("bit_depth",value);},[](const std::string&){return true;});
         }else if(ext=="jpeg"){
             section("JPEG Options");draw("jpeg_quality",nullptr,72);draw("jpeg_subsampling",nullptr,65);
+        }else if(ext=="cin"){
+            section("Cineon Options");draw("bit_depth","datatype",65);
+            ImGui::TextDisabled("Cineon has no alpha: RGB only, 10-bit log by default.");
         }else if(ext=="dpx"){
             section("DPX Options");draw("bit_depth","datatype",65);draw("dpx_fill",nullptr,0,true);draw("dpx_big_endian",nullptr,0,true);draw("dpx_transfer",nullptr,165);
         }else if(isMovieOutput){
@@ -4278,7 +4395,7 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
                 draw(codec=="h.264"?"h264_profile":"h265_profile","Codec Profile",130);
                 kit::rowLabel("Quality");const int q=(int)c.node->params.num("quality",c.frame,90);const std::string selected=q>=100?"Best":q>=90?"High":q>=65?"Medium":"Low";combo("##movieQuality",selected,80,{{"35","Low"},{"65","Medium"},{"90","High"},{"100","Best"}},[&](const std::string& v){set("quality",std::stoi(v));},[](const std::string&){return true;});
             }
-            draw("ycbcr_matrix",nullptr,75);draw("audio_file");draw("audio_offset",nullptr,72);draw("audio_units",nullptr,75,true);
+            draw("ycbcr_matrix",nullptr,75);draw("audio_file");if(c.node->params.str("audio_file").empty())draw("comp_audio");draw("audio_offset",nullptr,72);draw("audio_units",nullptr,75,true);
             if(ImGui::TreeNodeEx("Advanced",ImGuiTreeNodeFlags_NoTreePushOnOpen)){
                 ImGui::BeginDisabled(codec.rfind("dnx",0)!=0);draw("data_range",nullptr,100);ImGui::EndDisabled();draw("fast_start");draw("write_timecode",nullptr,0,true);
                 if(codec=="h.264" || codec=="h.265"){draw("encoder",nullptr,140);draw("rate_control",nullptr,90);if(c.node->params.str("rate_control","quality")=="bitrate")draw("bitrate");draw("encoder_speed",nullptr,90);draw("keyframes",nullptr,72);}
@@ -4288,7 +4405,7 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
         section("Output Transform");ImGui::BeginDisabled(c.node->params.flag("aces_compliant",false));draw("premultiplied");draw("raw",nullptr,0,true);ImGui::EndDisabled();
         {
             kit::rowLabel("output transform");const std::string cfg=color::configOf(c.node->comp),value=c.node->params.str("colorspace","default");
-            const std::string defSpace=ext=="exr" || ext=="hdr"?"linear":isMovieOutput?"Gamma2.2":ext=="dpx"?"Cineon":"sRGB";
+            const std::string defSpace=ext=="exr" || ext=="hdr"?"linear":isMovieOutput?"Gamma2.2":ext=="dpx" || ext=="cin"?"Cineon":"sRGB";
             std::vector<std::pair<std::string,std::string>> spaces={{"default","default ("+defSpace+")"},{"linear","linear"},{"sRGB","sRGB"},{"rec709","rec709"},{"Cineon","Cineon"},{"Gamma1.8","Gamma1.8"},{"Gamma2.2","Gamma2.2"},{"Gamma2.4","Gamma2.4"},{"Gamma2.6","Gamma2.6"},{"Panalog","Panalog"},{"REDLog","REDLog"},{"ViperLog","ViperLog"},{"AlexaV3LogC","AlexaV3LogC"},{"PLogLin","PLogLin"},{"SLog","SLog"},{"SLog1","SLog1"},{"SLog2","SLog2"},{"SLog3","SLog3"},{"CLog","CLog"},{"Log3G10","Log3G10"},{"Log3G12","Log3G12"},{"HybridLogGamma","HybridLogGamma"},{"Protune","Protune"},{"BT1886","BT1886"},{"st2084","st2084"},{"Blackmagic Film Generation 5","Blackmagic Film Generation 5"},{"ARRILogC4","ARRILogC4"}};
             for(const auto& space:color::spaces(cfg))if(std::none_of(spaces.begin(),spaces.end(),[&](const auto& p){return p.first==space.name;}))spaces.emplace_back(space.name,space.name);
             combo("##writeTransform",value=="default"?spaces[0].second:value,198,spaces,[&](const std::string& v){set("colorspace",v);},[&](const std::string& v){return v=="default" || !color::canonical(cfg,v).empty();});
@@ -4965,6 +5082,9 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         }
         if (n->type == "Cryptomatte") {
             ImGui::Separator();
+            bool preview = ui.viewer.cryptoPreviewNode == n->name;
+            if (ImGui::Checkbox("viewer preview", &preview)) ui.viewer.cryptoPreviewNode = preview ? n->name : "";
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Display ID colours and selected mattes in the active viewer.\nView this node or its input; Q hides overlays. A/B compare must be off.\nThis does not change the node's rendered output.");
             modeButton("pick mattes", "crypto add", "Click objects in the viewer to add them (Ctrl+click removes). Esc stops.");
             ImGui::SameLine();
             modeButton("remove", "crypto remove", "Click objects in the viewer to take them out of the matte.");
@@ -5158,8 +5278,6 @@ void setParamComp(json& v, int n, int k, double val, double frame, const std::ve
     setComp(v, n, k, val, frame, defs);
 }
 
-void drawFloatPanels(App& app, UiState& ui);
-
 void drawProperties(App& app, UiState& ui) {
     ui.beginPanel("Properties");
     if (!app.panelsToExpand.empty()) {  // a node was just opened: the bin's tab to the front (focus stays where it is)
@@ -5170,20 +5288,39 @@ void drawProperties(App& app, UiState& ui) {
     // the classic bin toolbar: how many panels stay open, and clear them all.
     {
         ImGui::AlignTextToFramePadding();
-        ImGui::SetNextItemWidth(24);
+        ImGui::SetNextItemWidth(28);
         int mp=app.maxPanels;
         if(ImGui::InputInt("##maxpanels",&mp,0,0)){app.maxPanels=std::clamp(mp,1,50);while((int)app.panels.size()>app.maxPanels)app.panels.pop_back();}
         if(ImGui::IsItemHovered())ImGui::SetTooltip("Maximum number of open property panels");
+        ImGui::SameLine(0, 5);
+        const ImVec2 lock = ImGui::GetCursorScreenPos();
+        const float controlHeight = ImGui::GetFrameHeight();
+        if (ImGui::InvisibleButton("##lock", ImVec2(20, controlHeight)))
+            app.floatNewPanels = !app.floatNewPanels;
+        const bool locked = app.floatNewPanels;
+        const bool highlighted = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        auto* draw = ImGui::GetWindowDrawList();
+        if (highlighted) draw->AddRectFilled(lock, ImVec2(lock.x + 20, lock.y + controlHeight),
+                                            ImGui::GetColorU32(ImGuiCol_ButtonHovered), 3);
+        const float y = lock.y + (controlHeight - 14) * 0.5f;
+        const ImU32 ink = locked ? theme().accent : ImGui::GetColorU32(ImGuiCol_Text);
+        const float shackle = lock.x + (locked ? 6 : 9);
+        draw->PathLineTo(ImVec2(shackle, y + (locked ? 9 : 6)));
+        draw->PathLineTo(ImVec2(shackle, y + 5));
+        draw->PathArcTo(ImVec2(shackle + 3, y + 5), 3, IM_PI, 2 * IM_PI, 10);
+        draw->PathLineTo(ImVec2(shackle + 6, y + 9));
+        draw->PathStroke(ink, 0, 1.5f);
+        draw->AddRectFilled(ImVec2(lock.x + 4, y + 7), ImVec2(lock.x + 15, y + 14), ink, 2);
+        draw->AddCircleFilled(ImVec2(lock.x + 9.5f, y + 10.5f), 1.2f, ImGui::GetColorU32(ImGuiCol_WindowBg));
+        ImGui::SetItemTooltip(locked ? "Locked: open node properties in floating windows. Click to unlock."
+                                     : "Unlocked: open node properties in this panel. Click to lock.");
         auto glyph=[&](const char* id,int kind){
             ImGui::SameLine(0,4);const auto p=ImGui::GetCursorScreenPos();
-            const bool clicked=ImGui::InvisibleButton(id,ImVec2(16,18));auto* d=ImGui::GetWindowDrawList();const ImU32 c=IM_COL32(155,155,155,255),dark=IM_COL32(24,24,24,255);
-            if(kind==0){d->AddRectFilled(ImVec2(p.x+3,p.y+8),ImVec2(p.x+13,p.y+16),dark);d->AddCircle(ImVec2(p.x+8,p.y+7),4,dark,16,1.5f);}
+            const bool clicked=ImGui::InvisibleButton(id,ImVec2(16,controlHeight));auto* d=ImGui::GetWindowDrawList();const ImU32 c=IM_COL32(155,155,155,255);
             if(kind==1){d->AddLine(ImVec2(p.x+3,p.y+5),ImVec2(p.x+13,p.y+15),c,2);d->AddLine(ImVec2(p.x+13,p.y+5),ImVec2(p.x+3,p.y+15),c,2);}
             if(kind==2){ImVec2 q[]={ImVec2(p.x+2,p.y+13),ImVec2(p.x+11,p.y+3),ImVec2(p.x+14,p.y+6),ImVec2(p.x+5,p.y+16)};d->AddConvexPolyFilled(q,4,c);}
             return clicked;
         };
-        if(glyph("##lock",0))app.floatNewPanels=!app.floatNewPanels;
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Lock the properties bin; open new panels as floating windows");
         if(glyph("##clear",1))app.panels.clear();
         if(ImGui::IsItemHovered())ImGui::SetTooltip("Close all property panels");
         if(glyph("##settings",2))ImGui::OpenPopup("properties_options");
@@ -5211,7 +5348,35 @@ void drawProperties(App& app, UiState& ui) {
     if (!ImGui::GetCurrentWindow()->SkipItems) app.panelsToExpand.clear();  // (shown: done; hidden: next time it shows)
     drawExprEditor(app);
     ImGui::End();
-    drawFloatPanels(app, ui);
+}
+
+// Graph position, size and other workspace edits are independent of the Properties window.
+static constexpr const char* backdropStyleKeys[] = {"note_font", "note_bold", "note_italic", "note_font_color", "bookmark"};
+
+FloatPanel::FloatPanel(const Node& n) : node(n.name), params(n.params.data), backdropStyle(json::object()) {
+    if (n.type == "Backdrop")
+        for (const auto key : backdropStyleKeys)
+            if (n.ui.contains(key)) backdropStyle[key] = n.ui.at(key);
+}
+
+bool FloatPanel::changed(const Node& n) const {
+    if (n.params.data != params) return true;
+    if (n.type == "Backdrop")
+        for (const auto key : backdropStyleKeys) {
+            if (n.ui.contains(key) != backdropStyle.contains(key)) return true;
+            if (n.ui.contains(key) && n.ui.at(key) != backdropStyle.at(key)) return true;
+        }
+    return false;
+}
+
+void FloatPanel::restore(Node& n) const {
+    n.params.data = params;
+    if (n.type == "Backdrop")
+        for (const auto key : backdropStyleKeys) {
+            if (backdropStyle.contains(key)) n.ui[key] = backdropStyle.at(key);
+            else if (n.ui.contains(key)) n.ui.erase(key);
+        }
+    n.paramsChanged();
 }
 
 void openFloatPanel(App& app, UiState& ui, const std::string& name) {
@@ -5219,49 +5384,53 @@ void openFloatPanel(App& app, UiState& ui, const std::string& name) {
     if (!n) return;
     for (auto& f : ui.floatPanels)
         if (f.node == name) { f.focus = true; return; }
-    ui.floatPanels.push_back({name, n->params.data, true});
+    ui.floatPanels.emplace_back(*n);
     app.panelsFloating.insert(name);  // (its viewer tools show from now, not from when it is first drawn)
     app.panelFocus = name;
 }
 
 void drawFloatPanels(App& app, UiState& ui) {
+    std::erase_if(ui.floatPanels, [&](const FloatPanel& f) { return app.panelsToDock.count(f.node); });
+    app.panelsToDock.clear();
     for (auto& name : app.panelsToFloat) openFloatPanel(app, ui, name);  // opened while the bin is locked (#105)
     app.panelsToFloat.clear();
     std::vector<std::string> done;
     for (auto& f : ui.floatPanels) {
         Node* n = app.node(f.node);
         if (!n) { done.push_back(f.node); continue; }
-        ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 26), ImGuiCond_FirstUseEver);
+        const ImVec2 work = ImGui::GetMainViewport()->WorkSize;
+        const float fontSize = ImGui::GetFontSize();
+        ImGui::SetNextWindowSize(ImVec2(std::min(fontSize * 43, work.x * 0.9f),
+                                      std::min(fontSize * 35, work.y * 0.9f)), ImGuiCond_FirstUseEver);
         if (f.focus) { ImGui::SetNextWindowFocus(); f.focus = false; }
         bool open = true;
-        const std::string title = f.node + " (" + n->type + ")###float_" + f.node;
+        const std::string title = f.node + " Properties###float_" + f.node;
         if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoDocking)) {
             const float bar = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
             ImGui::BeginChild("knobs", ImVec2(0, -bar));
             nodePanel(app, ui, n, nullptr);
             ImGui::EndChild();
             ImGui::Separator();
-            const bool changed = n->params.data != f.params;
-            if (ImGui::Button("OK")) done.push_back(f.node);
-            ImGui::SameLine();
+            const bool changed = f.changed(*n);
+            constexpr float buttonWidth = 69;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x -
+                                 3 * buttonWidth - 2 * ImGui::GetStyle().ItemSpacing.x));
             ImGui::BeginDisabled(!changed);
-            if (ImGui::Button("Cancel")) {
-                const std::string name = f.node;
-                const json before = f.params;
-                app.checkpoint();
-                app.edit([name, before](Comp& c) {
-                    if (Node* m = c.find(name)) {
-                        m->params.data = before;
-                        m->paramsChanged();
-                    }
-                });
-                done.push_back(f.node);
-            }
+            const bool revert = ImGui::Button("Revert", ImVec2(buttonWidth, 0));
             ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip(changed ? "Put the knobs back as they were when this window opened" : "Nothing changed yet");
             ImGui::SameLine();
-            ImGui::TextDisabled(changed ? "changed" : "");
+            const bool cancel = ImGui::Button("Cancel", ImVec2(buttonWidth, 0));
+            if (revert || (cancel && changed)) {
+                app.checkpoint();
+                app.edit([snapshot = f](Comp& c) {
+                    if (Node* m = c.find(snapshot.node)) snapshot.restore(*m);
+                });
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Discard changes made since this window opened and close it");
+            if (cancel) done.push_back(f.node);
+            ImGui::SameLine();
+            if (ImGui::Button("Close", ImVec2(buttonWidth, 0))) done.push_back(f.node);
         }
         ImGui::End();
         if (!open) done.push_back(f.node);  // closing it keeps the changes (like OK)

@@ -47,6 +47,13 @@ public:
         // the viewed node's input range, or a range of the user's own.
         std::string timelineRange = "global";
         double customFirst = 1, customLast = 100;
+        // The comp's sound track: a WAV / AIFF / MP3 / AAC / FLAC file or a movie's audio, starting
+        // at audioStart (a comp frame). It plays with the viewer, shows in the timeline and is what
+        // movie Writes mux in unless they name a file of their own.
+        std::string audioFile;
+        double audioStart = 1;
+        double audioGainDb = 0;
+        bool audioMute = false;
     } project;
     std::filesystem::path baseDir;  // relative file paths resolve against this
     std::vector<std::unique_ptr<Node>> nodes;
@@ -75,6 +82,7 @@ public:
     std::vector<Node*> outputsOf(const Node* n) const;  // nodes that use n as an input
     bool dependsOn(const Node* n, const Node* upstream) const;
     std::vector<Node*> nodesOfType(const std::string& type) const;
+    std::filesystem::path projectBaseDir() const;
     std::string resolvePath(const std::string& p) const;
     // The file a new Write starts with: the comp's own name as an EXR sequence
     // (TGU_001_0069_comp_CAD_v006.weld -> "TGU_001_0069_comp_CAD_v006.####.exr",

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/Comp.h"
+#include "core/Reference.h"
 #include "core/Studio.h"
 #include "core/DiskCache.h"
 #include "core/Expr.h"
@@ -25,10 +26,13 @@
 #include "core/Update.h"
 #include "core/Deep.h"
 #include "nodes/DeepNodes.h"
+#include "nodes/Geo.h"
+#include "nodes/GeoExchange.h"
 #include "io/ExrIO.h"
 #include "io/ImageIO.h"
 #include "io/PsdIO.h"
 #include "io/MovieIO.h"
+#include "io/OiioIO.h"
 #include "io/RasterIO.h"
 #include "nodes/NodeUtils.h"
 #include "nodes/Sample.h"
@@ -326,6 +330,197 @@ int main(int argc, char** argv) {
         CHECK(err.find("rate limit") != std::string::npos);
         CHECK(!update::parseReleases("<html>", rels, &err));
     });
+    test("LearnFix: training frames, jobs and errors", [] {
+        json j = {{"strata", 1}, {"format", {{"width", 8}, {"height", 8}}}, {"frame_range", {1001, 1100}},
+                  {"nodes", json::array({{{"name", "Plate"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.3, 0.4, 1}}, {"format", {8, 8}}}}},
+                                         {{"name", "Paint"}, {"type", "Grade"}, {"inputs", {"Plate"}}},
+                                         {{"name", "LF"}, {"type", "LearnFix"}, {"inputs", {"Plate", "Paint"}}}})}};
+        auto c = Comp::fromJson(j, std::filesystem::temp_directory_path());
+        auto* lf = dynamic_cast<mlnodes::MLNode*>(c->find("LF"));
+        CHECK(lf != nullptr);
+        if (!lf) return;
+        Engine e;
+        auto s = lf->spec("main", e);
+        CHECK(s.task == "learnfix_train" && s.error.find("training frames") != std::string::npos);  // none listed yet
+        lf->params.data["training_frames"] = "1040, 1001-1003, 1040";
+        s = lf->spec("main", e);
+        CHECK(s.error.empty());
+        CHECK(s.first == 1001 && s.last == 1040);
+        CHECK(s.inputs.size() == 3 && (s.inputs[0].frames == std::vector<int>{1001, 1002, 1003, 1040}));
+        CHECK(s.inputs[1].name == "fixed" && s.inputs[1].required && !s.inputs[2].required);
+        CHECK(s.params.value("steps", 0) == 1500);
+        auto ap = lf->spec("apply", e);
+        CHECK(ap.task == "learnfix_apply" && ap.error.find("train it first") != std::string::npos);
+        c->setInput(c->find("LF"), 1, nullptr);
+        CHECK(lf->spec("main", e).error.find("connect the hand-fixed") != std::string::npos);
+        // before any training it shows the plate
+        CHECK_NEAR(px(render(*c, "LF", 1001), 2, 2, "B"), 0.4, 1e-6);
+    });
+    test("Relight: lights a surface from its normals and position passes", [] {
+        // a 3x1 strip of a flat surface at z = 0 facing +Z (N = 0,0,1), P = x,0,0; albedo 0.5
+        auto img = std::make_shared<Image>(Box(0, 0, 3, 1), ChannelSet{"R", "G", "B", "A", "N.R", "N.G", "N.B", "P.R", "P.G", "P.B"});
+        for (int x = 0; x < 3; ++x) {
+            float* p = img->px(x, 0);
+            p[0] = p[1] = p[2] = 0.5f; p[3] = 1;
+            p[4] = 0; p[5] = 0; p[6] = 1;
+            p[7] = (float)x; p[8] = 0; p[9] = 0;
+        }
+        const std::string dir = (std::filesystem::temp_directory_path() / "strata_relight").string();
+        std::filesystem::create_directories(dir);
+        Format f; f.width = 3; f.height = 1;
+        ExrWriteOptions eo; eo.type = ExrPixelType::Float;
+        writeExr(dir + "/np.exr", *img, f, eo);
+        auto make = [&](json params) {
+            json j = {{"strata", 1}, {"format", {{"width", 3}, {"height", 1}}}, {"frame_range", {1, 1}},
+                      {"nodes", json::array({{{"name", "R"}, {"type", "Read"}, {"params", {{"file", dir + "/np.exr"}, {"raw", true}}}},
+                                             {{"name", "L"}, {"type", "Relight"}, {"inputs", {"R"}}, {"params", params}}})}};
+            return Comp::fromJson(j, dir);
+        };
+        // light only: a point light 2 units straight above pixel 0, intensity 4, quadratic falloff,
+        // no specular: pixel 0 gets 4 / 2^2 * (N.L = 1) = 1
+        auto c = make({{"output", "light only"}, {"light1_position", {0, 0, 2}}, {"light1_intensity", 4}, {"light1_specular", 0}});
+        auto out = render(*c, "L");
+        CHECK_NEAR(px(out, 0, 0, "R"), 1.0, 1e-4);
+        // pixel 1 (x = 1): distance sqrt(5), N.L = 2/sqrt(5): 4/5 * 2/sqrt(5)
+        CHECK_NEAR(px(out, 1, 0, "G"), 4.0 / 5.0 * 2.0 / std::sqrt(5.0), 1e-4);
+        CHECK(px(out, 2, 0, "B") < px(out, 1, 0, "B"));  // further away: darker
+        // add: the image plus albedo x light
+        c = make({{"output", "add"}, {"light1_position", {0, 0, 2}}, {"light1_intensity", 4}, {"light1_specular", 0}});
+        CHECK_NEAR(px(render(*c, "L"), 0, 0, "R"), 0.5 + 0.5 * 1.0, 1e-4);
+        c->find("L")->params.data["mix"] = 0.5;
+        CHECK_NEAR(px(render(*c, "L"), 0, 0, "R"), 0.75, 1e-4);
+        // a directional light from behind the surface lights nothing
+        c = make({{"output", "light only"}, {"light1_type", "directional"}, {"light1_direction", {0, 0, 1}}});
+        CHECK_NEAR(px(render(*c, "L"), 1, 0, "R"), 0.0, 1e-6);
+        // specular: the camera straight above pixel 0 and the light there too gives a highlight
+        c = make({{"output", "light only"}, {"light1_position", {0, 0, 2}}, {"light1_intensity", 4}, {"light1_specular", 1}, {"camera", {0, 0, 2}}});
+        CHECK_NEAR(px(render(*c, "L"), 0, 0, "R"), 2.0, 1e-3);  // diffuse 1 + specular 1
+        // a missing pass is a clear error
+        c = make({{"normal", "nrm"}});
+        bool threw = false;
+        try { render(*c, "L"); } catch (const std::exception& e) { threw = std::string(e.what()).find("no normals layer") != std::string::npos; }
+        CHECK(threw);
+    });
+    test("referenced groups: publish versions, follow latest, pin a version, keep the artist's values", [] {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "strata_refgroups";
+        fs::remove_all(dir);
+        fs::create_directories(dir / "tools");
+        const std::string pattern = (dir / "tools" / "Warm_v###.sgizmo").string();
+        // a tool: Group(Input -> Grade -> Output) with a knob of its own (strength) that the Grade reads
+        auto shot = [&](double multiply, double strength) {
+            json j = {{"strata", 1}, {"format", {{"width", 4}, {"height", 4}}}, {"frame_range", {1, 1}},
+                      {"nodes", json::array({
+                          {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}, {"format", {4, 4}}}}},
+                          {{"name", "Warm"}, {"type", "Group"}, {"inputs", {"C"}},
+                           {"params", {{"knobs", json::array({{{"name", "strength"}, {"type", "float"}, {"default", 1.0}}})}, {"strength", strength},
+                                       {"ref_file", pattern}}}},
+                          {{"name", "In"}, {"type", "Input"}, {"group", "Warm"}},
+                          {{"name", "G"}, {"type", "Grade"}, {"group", "Warm"}, {"inputs", {"In"}},
+                           {"params", {{"multiply", multiply}}}},
+                          {{"name", "Out"}, {"type", "Output"}, {"group", "Warm"}, {"inputs", {"G"}}}})}};
+            return Comp::fromJson(j, dir);
+        };
+        // publish v1 (multiply 2) and v2 (multiply 3)
+        auto a = shot(2, 1);
+        std::string path, err;
+        int version = 0;
+        CHECK(refs::publish(*a, a->find("Warm"), &path, &version, &err));
+        CHECK(version == 1 && fs::exists(dir / "tools" / "Warm_v001.sgizmo"));
+        a->find("G")->params.data["multiply"] = 3.0;
+        CHECK(refs::publish(*a, a->find("Warm"), &path, &version, &err));
+        CHECK(version == 2 && path == (dir / "tools" / "Warm_v002.sgizmo").string());
+        CHECK((refs::versionsOnDisk(pattern) == std::vector<int>{1, 2}));
+        CHECK(refs::resolveFile(pattern, "latest", &version, &err).find("Warm_v002") != std::string::npos && version == 2);
+        CHECK(refs::resolveFile(pattern, "7", &version, &err).empty() && err.find("doesn't exist") != std::string::npos);
+
+        // another shot: old contents (multiply 1) and the artist's strength 0.25, following latest
+        auto b = shot(1, 0.25);
+        {
+            std::ofstream f(dir / "shot.weld");
+            f << b->toJson().dump(1);
+        }
+        auto opened = Comp::loadFile(dir / "shot.weld");  // opening it reloads linked groups
+        Node* g = opened->find("Warm");
+        CHECK(g && g->params.num("ref_loaded", 0) == 2);
+        CHECK(g && g->params.num("strength", 0) == 0.25);  // the artist's value is kept
+        auto members = refs::contents(*opened, g);
+        CHECK(members.size() == 3);
+        Node* grade = nullptr;
+        for (Node* m : members) if (m->type == "Grade") grade = m;
+        CHECK(grade && grade->params.num("multiply", 0) == 3);
+        CHECK_NEAR(px(render(*opened, "Warm"), 1, 1, "R"), 1.5, 1e-5);  // 0.5 x 3: version 2's grade renders
+        // pin version 1
+        g->params.data["ref_version"] = "1";
+        CHECK(refs::reload(*opened, g, &err));
+        CHECK(g->params.num("ref_loaded", 0) == 1);
+        CHECK_NEAR(px(render(*opened, "Warm"), 1, 1, "R"), 1.0, 1e-5);
+        CHECK(refs::contents(*opened, g).size() == 3);  // replaced, not added to
+        // a missing file: the saved copy stays, with a warning
+        g->params.data["ref_file"] = (dir / "nowhere" / "Gone_v###.sgizmo").string();
+        {
+            std::ofstream f(dir / "shot2.weld");
+            f << opened->toJson().dump(1);
+        }
+        auto offline = Comp::loadFile(dir / "shot2.weld");
+        CHECK(!offline->warnings.empty() && offline->warnings.back().find("kept the saved copy") != std::string::npos);
+        CHECK_NEAR(px(render(*offline, "Warm"), 1, 1, "R"), 1.0, 1e-5);
+        // make local: no longer follows the file
+        refs::makeLocal(offline->find("Warm"));
+        CHECK(offline->find("Warm")->params.str("ref_file").empty());
+
+        // Simultaneous publishes must return different, complete versions with each writer's values.
+        std::promise<void> start;
+        auto ready = start.get_future().share();
+        std::vector<std::future<std::string>> jobs;
+        for (int i = 0; i < 4; ++i) {
+            jobs.push_back(std::async(std::launch::async, [comp = shot(1, 10 + i), ready]() {
+                ready.wait();
+                std::string published;
+                refs::publish(*comp, comp->find("Warm"), &published, nullptr, nullptr);
+                return published;
+            }));
+        }
+        start.set_value();
+        std::set<std::string> files;
+        for (int i = 0; i < 4; ++i) {
+            const auto published = jobs[i].get();
+            CHECK(!published.empty() && files.insert(published).second);
+            if (!published.empty()) {
+                std::ifstream input(published);
+                CHECK(json::parse(input).at("strata_nodes")[0].at("params").at("strength") == 10 + i);
+            }
+        }
+        CHECK((refs::versionsOnDisk(pattern) == std::vector<int>{1, 2, 3, 4, 5, 6}));
+
+        Comp nested;
+        Node* outer = nested.addNode("Group", "Outer", {{"ref_file", (dir / "Outer_v##.sgizmo").string()}});
+        Node* inner = nested.addNode("Group", "Inner", {{"ref_file", (dir / "Inner_v##.sgizmo").string()}});
+        inner->group = outer->name;
+        CHECK(refs::publish(nested, inner, nullptr, nullptr, nullptr));
+        CHECK(refs::publish(nested, outer, nullptr, nullptr, nullptr));
+        { std::ofstream file(dir / "nested.weld"); file << nested.toJson(); }
+        nested.addNode("Grade", "NewGrade")->group = inner->name;
+        CHECK(refs::publish(nested, inner, nullptr, nullptr, nullptr));
+        auto reopened = Comp::loadFile(dir / "nested.weld");
+        CHECK(reopened->find("Inner") && reopened->find("Inner")->params.num("ref_loaded", 0) == 2);
+        CHECK(reopened->find("NewGrade") && reopened->find("NewGrade")->group == "Inner");
+        CHECK(reopened->warnings.empty());
+        fs::remove_all(dir);
+    });
+    test("update check and bug reports use this build's repository (WELDER_GITHUB_REPO)", [] {
+        const std::string repo = update::kRepo;
+        CHECK(repo.find('/') != std::string::npos && repo.find("weldereffects") == std::string::npos);
+        CHECK(std::string(update::kReleasesApi) == "https://api.github.com/repos/" + repo + "/releases?per_page=10");
+        CHECK(std::string(update::kReleasesPage) == "https://github.com/" + repo + "/releases");
+        CHECK(std::string(update::kNewIssuePage) == "https://github.com/" + repo + "/issues/new/choose");
+        std::vector<update::Release> found;
+        CHECK(update::parseReleases(R"([{"tag_name":"pfx/0.2.6/build-001"},{"tag_name":"pfx/0.2.6/build-002"}])", found));
+        CHECK(found.size() == 2);
+        CHECK(update::newestAfter(found, "pfx/0.2.6/build-001").version == "pfx/0.2.6/build-002");
+        CHECK(update::newestAfter(found, "pfx/0.2.6/build-002").version.empty());
+        CHECK(update::compareVersions("pfx/0.2.6/build-100", "pfx/0.2.7/build-001") < 0);
+    });
 #ifndef _WIN32
     test("update check: the checker fetches the list with curl (issue #85)", [] {
         if (Process::findInPath("curl").empty()) {
@@ -428,6 +623,318 @@ int main(int argc, char** argv) {
         }
         CHECK(threw);
     });
+    test("Timecode: BCD helpers, DPX header round trip, Read -> Write keeps it (R1)", [] {
+        CHECK(raster::timecodeToBcd("01:02:03:04") == 0x01020304u);
+        CHECK(raster::timecodeFromBcd(0x01020304u) == "01:02:03:04");
+        CHECK(raster::timecodeFromBcd(0x105980E9u) == "10:59:00;29");  // drop-frame flag is preserved
+        CHECK(raster::timecodeToBcd("01:02:03;04") == 0x01020344u);
+        CHECK(raster::timecodeFromBcd(raster::timecodeToBcd("00:00:59;59", 59.94), 59.94) == "00:00:59;59");
+        CHECK(movie::addFrames("00:00:59;29", 1, 29.97) == "00:01:00;02");
+        CHECK(movie::addFrames("00:01:00;02", -1, 29.97) == "00:00:59;29");
+        CHECK(movie::addFrames("00:09:59;29", 1, 29.97) == "00:10:00;00");
+        CHECK(movie::addFrames("00:00:59;59", 1, 59.94) == "00:01:00;04");
+        CHECK(movie::addFrames("23:59:59;59", 1, 59.94) == "00:00:00;00");
+        CHECK(raster::timecodeToBcd("nope") == 0xffffffffu);
+        CHECK(raster::timecodeFromBcd(0xffffffffu).empty());
+        CHECK(movie::addFrames("00:59:59:23", 1, 24) == "01:00:00:00");
+        CHECK(movie::addFrames("23:59:59:24", 1, 25) == "00:00:00:00");
+        CHECK(movie::addFrames("01:00:00:00", 30, 29.97) == "01:00:01:00");
+        CHECK(movie::addFrames("x", 1, 24).empty());
+        const auto dir = std::filesystem::temp_directory_path() / "welder_tc_test";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const std::string d = dir.generic_string();
+        json j = json::parse(R"({
+            "format": {"width": 8, "height": 4}, "frame_range": [1001, 1002], "fps": 25,
+            "nodes": [
+                {"name": "C", "type": "Constant"},
+                {"name": "TC", "type": "AddTimeCode", "inputs": ["C"], "params": {"startcode": "10:00:00:00", "fps": 25}},
+                {"name": "W", "type": "Write", "inputs": ["TC"], "params": {"file": ")" + d + R"(/a.####.dpx", "file_type": "dpx"}},
+                {"name": "WE", "type": "Write", "inputs": ["TC"], "params": {"file": ")" + d + R"(/a.####.exr", "file_type": "exr"}},
+                {"name": "R", "type": "Read", "params": {"file": ")" + d + R"(/a.####.dpx", "first": 1001, "last": 1002}},
+                {"name": "RE", "type": "Read", "params": {"file": ")" + d + R"(/a.####.exr", "first": 1001, "last": 1002}},
+                {"name": "W2", "type": "Write", "inputs": ["R"], "params": {"file": ")" + d + R"(/b.####.dpx", "file_type": "dpx"}}
+            ]})");
+        auto c = Comp::fromJson(j, dir);
+        Engine e;
+        for (double f : {1001.0, 1002.0}) {
+            c->find("W")->execute(e, f);
+            c->find("WE")->execute(e, f);
+        }
+        const auto tc = raster::dpxTimecode(d + "/a.1002.dpx");
+        CHECK(tc.timecode == "10:00:00:01");
+        CHECK_NEAR(tc.fps, 25, 1e-6);
+        CHECK(c->find("R")->metadata(1002).value("timecode", "") == "10:00:00:01");
+        CHECK(c->find("RE")->metadata(1001).value("timecode", "") == "10:00:00:00");
+        c->find("W2")->execute(e, 1001);  // a DPX read and written again keeps its timecode
+        CHECK(raster::dpxTimecode(d + "/b.1001.dpx").timecode == "10:00:00:00");
+        CHECK(raster::dpxTimecode(d + "/missing.dpx").timecode.empty());
+        j["nodes"][1]["params"] = {{"startcode", "00:00:59;59"}, {"fps", 60000.0 / 1001}};
+        j["nodes"][2]["params"]["file"] = d + "/drop.####.dpx";
+        j["nodes"][3]["params"]["file"] = d + "/drop.####.exr";
+        auto drop = Comp::fromJson(j, dir);
+        for (double f : {1001.0, 1002.0}) {
+            drop->find("W")->execute(e, f);
+            drop->find("WE")->execute(e, f);
+            const auto label = f == 1001 ? "00:00:59;59" : "00:01:00;04";
+            const auto stem = d + "/drop." + std::to_string(int(f));
+            CHECK(raster::dpxTimecode(stem + ".dpx").timecode == label);
+            CHECK(readExrHeader(stem + ".exr").attributes.value("timeCode", "") == label);
+        }
+        if (movie::available()) {  // a movie's start timecode, and each frame's
+            json m = json::parse(R"({
+                "format": {"width": 16, "height": 8}, "frame_range": [1, 3], "fps": 24,
+                "nodes": [
+                    {"name": "C", "type": "Constant"},
+                    {"name": "TC", "type": "AddTimeCode", "inputs": ["C"], "params": {"startcode": "01:00:10:00", "fps": 24}},
+                    {"name": "W", "type": "Write", "inputs": ["TC"], "params": {"file": ")" + d + R"(/m.mov", "file_type": "mov"}},
+                    {"name": "R", "type": "Read", "params": {"file": ")" + d + R"(/m.mov"}}
+                ]})");
+            auto mc = Comp::fromJson(m, dir);
+            Node* w = mc->find("W");
+            w->beginExecute(e, 1, 3);
+            for (double f : {1.0, 2.0, 3.0}) w->execute(e, f);
+            w->finishExecute(true);
+            CHECK(movie::probe(d + "/m.mov").timecode == "01:00:10:00");
+            CHECK(mc->find("R")->metadata(3).value("timecode", "") == "01:00:10:02");
+            m["fps"] = 30000.0 / 1001;
+            m["nodes"][1]["params"] = {{"startcode", "00:00:59;29"}, {"fps", 30000.0 / 1001}};
+            m["nodes"][2]["params"]["file"] = m["nodes"][3]["params"]["file"] = d + "/drop.mov";
+            auto dfMovie = Comp::fromJson(m, dir);
+            w = dfMovie->find("W");
+            w->beginExecute(e, 1, 3);
+            for (double f : {1.0, 2.0, 3.0}) w->execute(e, f);
+            w->finishExecute(true);
+            CHECK(movie::probe(d + "/drop.mov").timecode == "00:00:59;29");
+            CHECK(dfMovie->find("R")->metadata(2).value("timecode", "") == "00:01:00;02");
+        }
+    });
+    test("OpenImageIO fallback: a Read opens formats Welder has no reader for (R1)", [] {
+        const auto dir = std::filesystem::temp_directory_path() / "welder_oiio_test";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const std::string ppm = (dir / "c.0001.ppm").generic_string();
+        {  // 4x2 binary PPM, 8-bit: the top row red, the bottom row (0, 128, 255)
+            std::ofstream f(ppm, std::ios::binary);
+            f << "P6\n4 2\n255\n";
+            for (int i = 0; i < 4; ++i) f.put((char)255).put(0).put(0);
+            for (int i = 0; i < 4; ++i) f.put(0).put((char)128).put((char)255);
+        }
+        CHECK(!isSupportedImagePath(ppm));  // not one of Welder's own formats (nor writable)
+        CHECK(isReadableImagePath(ppm) == oiio::available());
+        if (!oiio::available()) {
+            bool threw = false;
+            try { readImage(ppm); } catch (const RenderError&) { threw = true; }
+            CHECK(threw);
+            std::printf("    (built without OpenImageIO: the fallback is off)\n");
+            return;
+        }
+        std::printf("    OpenImageIO %s, %zu extensions\n", oiio::version().c_str(), oiio::extensions().size());
+        CHECK(oiio::canRead("x.sgi") && oiio::canRead("X.PPM") && !oiio::canRead("x.nope"));
+        ReadOptions raw;
+        raw.raw = true;
+        auto f = readImage(ppm, raw);
+        CHECK(f.format.width == 4 && f.format.height == 2);
+        CHECK_NEAR(f.image->at(1, 1, 0), 1.0, 1e-6);         // top row (y = 1, bottom-left origin) red
+        CHECK_NEAR(f.image->at(1, 0, 1), 128 / 255.0, 1e-6);  // bottom row
+        CHECK_NEAR(f.image->at(1, 0, 2), 1.0, 1e-6);
+        json j = json::parse(R"({"nodes": [{"name": "R", "type": "Read", "params": {"file": ")" + (dir / "c.####.ppm").generic_string() +
+                             R"(", "first": 1, "last": 1, "raw": true}}]})");
+        auto c = Comp::fromJson(j, dir);
+        CHECK_NEAR(px(render(*c, "R", 1), 0, 0, "B"), 1.0, 1e-5);
+        // a TIFF the built-in reader turns down still opens (here: not a TIFF at all -> both fail cleanly)
+        const std::string bad = (dir / "bad.tif").generic_string();
+        std::ofstream(bad) << "not a tiff";
+        bool threw = false;
+        try { readImage(bad); } catch (const RenderError&) { threw = true; }
+        CHECK(threw);
+    });
+    test("Comp audio: project settings round trip, decoding, movie Writes mux it (R1)", [] {
+        const auto dir = std::filesystem::temp_directory_path() / "welder_audio_test";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const std::string d = dir.generic_string();
+        {  // 1 s of a 440 Hz sine at half level, 44.1 kHz 16-bit mono WAV
+            const int rate = 44100, n = rate;
+            std::ofstream f(d + "/tone.wav", std::ios::binary);
+            auto u32 = [&](uint32_t v) { f.write((const char*)&v, 4); };
+            auto u16 = [&](uint16_t v) { f.write((const char*)&v, 2); };
+            f.write("RIFF", 4); u32(36 + n * 2); f.write("WAVEfmt ", 8); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+            f.write("data", 4); u32(n * 2);
+            for (int i = 0; i < n; ++i) u16((uint16_t)(int16_t)std::lround(16383 * std::sin(2 * M_PI * 440 * i / rate)));
+        }
+        json j = json::parse(R"({
+            "format": {"width": 16, "height": 8}, "frame_range": [101, 124], "fps": 24,
+            "project": {"audio": {"file": "tone.wav", "start": 101, "gain_db": -3, "mute": false}},
+            "nodes": [
+                {"name": "C", "type": "Constant"},
+                {"name": "W", "type": "Write", "inputs": ["C"], "params": {"file": "out.mov", "file_type": "mov"}},
+                {"name": "W2", "type": "Write", "inputs": ["C"], "params": {"file": "silent.mov", "file_type": "mov", "comp_audio": false}}
+            ]})");
+        auto c = Comp::fromJson(j, dir);
+        CHECK(c->project.audioFile == "tone.wav");
+        CHECK(c->project.audioStart == 101);
+        CHECK(c->project.audioGainDb == -3);
+        const json saved = c->toJson();
+        CHECK(saved["project"]["audio"]["start"] == 101);
+        CHECK(Comp::fromJson(saved, dir)->project.audioFile == "tone.wav");
+        CHECK(!Comp::fromJson(json::parse(R"({"nodes": []})"), dir)->toJson().contains("project") ||
+              !Comp::fromJson(json::parse(R"({"nodes": []})"), dir)->toJson()["project"].contains("audio"));
+        if (!movie::audioAvailable()) {
+            std::printf("    (no audio decoders in this build: decoding and muxing skipped)\n");
+            return;
+        }
+        auto a = movie::readAudio(d + "/tone.wav", 48000, 2);
+        CHECK(a->channels == 2 && a->rate == 48000);
+        CHECK_NEAR(a->seconds(), 1.0, 0.01);
+        float peak = 0;
+        for (float s : a->samples) peak = std::max(peak, std::fabs(s));
+        CHECK_NEAR(peak, 0.5, 0.02);
+        CHECK(a == movie::readAudio(d + "/tone.wav", 48000, 2));  // cached
+        bool threw = false;
+        try { movie::readAudio(d + "/missing.wav"); } catch (const std::exception&) { threw = true; }
+        CHECK(threw);
+        Engine e;
+        for (const char* name : {"W", "W2"}) {
+            Node* w = c->find(name);
+            w->beginExecute(e, 101, 124);
+            for (int f = 101; f <= 124; ++f) w->execute(e, f);
+            w->finishExecute(true);
+        }
+        CHECK(movie::probe(d + "/out.mov").audio);
+        CHECK(!movie::probe(d + "/silent.mov").audio);
+        auto back = movie::readAudio(d + "/out.mov", 48000, 2);  // the movie's sound is the tone
+        CHECK_NEAR(back->seconds(), 1.0, 0.05);
+    });
+    test("Lights and 3D exchange: Light, scenes, Blender units, meshes, Camera / Light nodes from files (R11)", [] {
+        const auto dir = std::filesystem::temp_directory_path() / "welder_geo_exchange_test";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const std::string d = dir.generic_string();
+        auto near = [](double a, double b, double eps = 1e-6) { return std::fabs(a - b) <= eps * std::max(1.0, std::fabs(b)); };
+        const double pi2 = M_PI * M_PI;
+        json j = json::parse(R"({
+            "format": {"width": 64, "height": 32}, "frame_range": [1, 10],
+            "nodes": [
+                {"name": "Card1", "type": "Card"},
+                {"name": "Key", "type": "Light", "params": {"light_type": "spot", "color": [1, 0.5, 0.25, 1], "intensity": 2,
+                                                            "exposure": 1, "cone_angle": 40, "translate": [0, 2, 3]}},
+                {"name": "Sun", "type": "Light", "params": {"light_type": "directional", "angle": 2}},
+                {"name": "Off", "type": "Light", "params": {"disable": true}},
+                {"name": "Cam", "type": "Camera", "params": {"translate": [0, 0, 5], "focal": 35}},
+                {"name": "Ax", "type": "Axis", "params": {"translate": [1, 0, 0]}},
+                {"name": "Sc", "type": "Scene", "inputs": ["Card1", "Key", "Sun", "Off", "Cam", "Ax"]},
+                {"name": "Move", "type": "TransformGeo", "inputs": ["Sc"], "params": {"translate": [0, 1, 0]}}
+            ]})");
+        auto c = Comp::fromJson(j, dir);
+        Engine e;
+        // the Light node's knobs
+        auto key = geo::lightOf(c->find("Key"), 1);
+        CHECK(key && key->type == geo::Light::Spot);
+        CHECK(key && near(key->color.x, 4) && near(key->color.y, 2) && near(key->color.z, 1));  // colour x 2 x 2^1
+        CHECK(key && near(key->cone, 40));
+        auto sun = geo::lightOf(c->find("Sun"), 1);
+        CHECK(sun && sun->type == geo::Light::Directional && near(sun->radius, 2));
+        CHECK(!geo::lightOf(c->find("Off"), 1));
+        CHECK(!geo::lightOf(c->find("Card1"), 1));
+        CHECK(geo::is3D(c->find("Key")) && geo::isTransformable(c->find("Key")));
+        // what a scene holds: the TransformGeo moves its lights, cameras and axes with the geometry
+        auto sd = geo::sceneOf(c->find("Move"), 1, &e);
+        CHECK(sd.objects.size() == 1);
+        CHECK(sd.lights.size() == 2);
+        CHECK(sd.cameras.size() == 1);
+        CHECK(sd.axes.size() == 1);
+        CHECK(!sd.lights.empty() && sd.lights[0].node == c->find("Key") && near(sd.lights[0].xform.translation().y, 3));
+        CHECK(!sd.cameras.empty() && near(sd.cameras[0].cam.C.y, 1) && near(sd.cameras[0].cam.C.z, 5));
+        CHECK(!sd.axes.empty() && near(sd.axes[0].xform.translation().x, 1) && near(sd.axes[0].xform.translation().y, 1));
+        CHECK(geo::viewerScene(*c, c->find("Move"), 1, &e).lights.size() == 2);
+        // Blender's units: intensity 1 is 4 pi^2 W (point, spot), pi^2 W (area), strength pi (sun)
+        CHECK(near(geoexchange::blenderUnits(geo::Light::Point), 4 * pi2));
+        CHECK(near(geoexchange::blenderUnits(geo::Light::Area), pi2));
+        CHECK(near(geoexchange::blenderUnits(geo::Light::Directional), M_PI));
+        if (!sd.lights.empty()) {
+            json k = geoexchange::lightKey(sd.lights[0]);
+            CHECK(near(k["energy"].get<double>(), 4 * 4 * pi2));
+            CHECK(near(k["color"][0].get<double>(), 1) && near(k["color"][1].get<double>(), 0.5));
+            CHECK(k["matrix"].size() == 4);
+            json p = geoexchange::lightProps(sd.lights[0].light);
+            CHECK(p["type"] == "spot" && near(p["cone"].get<double>(), 40));
+        }
+        // and back, from a file's light: a Light node with the same light
+        json imp = {{"name", "fill"}, {"type", "spot"}, {"cone", 40.0}, {"penumbra", 0.2}, {"radius", 0.1}, {"shadows", false},
+                    {"frames", json::array({{{"frame", 1}, {"t", {0, 2, 3}}, {"R", {1, 0, 0, 0, 1, 0, 0, 0, 1}}, {"color", {1, 0.5, 0.25}},
+                                             {"energy", 4 * 4 * pi2}},
+                                            {{"frame", 2}, {"t", {0, 2, 4}}, {"R", {1, 0, 0, 0, 1, 0, 0, 0, 1}}, {"color", {1, 0.5, 0.25}},
+                                             {"energy", 4 * 4 * pi2}}})}};
+        json lp = geoexchange::lightNodeParams(imp);
+        CHECK(lp["light_type"] == "spot");
+        CHECK(lp["intensity"].is_number() && near(lp["intensity"].get<double>(), 4));
+        CHECK(near(lp["color"][1].get<double>(), 0.5));
+        CHECK(lp["translate"][2].is_object());  // z moves: keyed
+        CHECK(lp["cast_shadows"] == false);
+        Node* fill = c->addNode("Light", "fill", lp, json::object());
+        auto fl = geo::lightOf(fill, 1);
+        CHECK(fl && fl->type == geo::Light::Spot && near(fl->color.x, 4) && near(fl->cone, 40) && !fl->shadows);
+        CHECK(near(geo::worldMatrix(fill, 2).translation().z, 4));
+        imp["frames"][0]["color"] = {1, 0, 0};
+        imp["frames"][1]["color"] = {0, 0, 1};
+        Node* animatedHue = c->addNode("Light", "animatedHue", geoexchange::lightNodeParams(imp), json::object());
+        auto redLight = geo::lightOf(animatedHue, 1), blueLight = geo::lightOf(animatedHue, 2);
+        CHECK(redLight && near(redLight->color.x, 4) && near(redLight->color.z, 0));
+        CHECK(blueLight && near(blueLight->color.x, 0) && near(blueLight->color.z, 4));
+        // a camera from a file: keyed where it moves
+        json cam = {{"name", "shotCam"}, {"near", 0.5}, {"far", 1000.0},
+                    {"frames", json::array({{{"frame", 1}, {"t", {0, 0, 5}}, {"R", {1, 0, 0, 0, 1, 0, 0, 0, 1}}, {"focal", 35.0},
+                                             {"haperture", 36.0}, {"vaperture", 24.0}},
+                                            {{"frame", 2}, {"t", {1, 0, 5}}, {"R", {1, 0, 0, 0, 1, 0, 0, 0, 1}}, {"focal", 35.0},
+                                             {"haperture", 36.0}, {"vaperture", 24.0}}})}};
+        json cp = geoexchange::cameraNodeParams(cam);
+        CHECK(cp["translate"][0].is_object());
+        CHECK(near(cp["focal"].get<double>(), 35) && near(cp["near"].get<double>(), 0.5));
+        CHECK(!cp.contains("points") && !cp.contains("camera_from"));
+        // meshes as the Blender side reads and writes them, normals included
+        auto m = geo::meshOf(c->find("Card1"), 1, 0.5);
+        CHECK(m && m->triangles() > 0);
+        if (m) {
+            const std::string mp = geoexchange::writeMesh(*m, d);
+            CHECK(geoexchange::writeMesh(*m, d) == mp);  // named by its contents
+            auto back = geoexchange::readMesh(mp, nullptr);
+            CHECK(back && back->P == m->P && back->UV == m->UV && back->N == m->N);
+            // a file's frames: each mesh from its frame on, held outside the range, "" = nothing there
+            geoexchange::Imported im;
+            im.dir = d;
+            im.first = 1;
+            im.last = 3;
+            im.frames = {{1, std::filesystem::path(mp).filename().string()}, {3, ""}};
+            CHECK(geoexchange::meshAt(im, 0, nullptr)->triangles() == m->triangles());
+            CHECK(geoexchange::meshAt(im, 2, nullptr)->triangles() == m->triangles());
+            CHECK(geoexchange::meshAt(im, 3, nullptr)->triangles() == 0);
+            CHECK(geoexchange::meshAt(im, 9, nullptr)->triangles() == 0);
+        }
+        CHECK(geoexchange::viaBlender("a/b.ABC") && geoexchange::viaBlender("x.usdz") && geoexchange::viaBlender("x.glb"));
+        CHECK(!geoexchange::viaBlender("x.obj"));
+        CHECK(std::string(geoexchange::importScript()).find("index.json") != std::string::npos);
+        // WriteGeo: renders like a Write; a file it can't write is an error before anything renders
+        Node* w = c->addNode("WriteGeo", "WriteGeo", {{"file", d + "/scene.xyz"}}, json::object());
+        c->setInput(w, 0, c->find("Move"));
+        CHECK(w->isExecutable());
+        bool threw = false;
+        try {
+            w->beginExecute(e, 1, 2);
+        } catch (const std::exception& ex) {
+            threw = std::string(ex.what()).find(".abc") != std::string::npos;
+        }
+        CHECK(threw);
+        bool once = false;  // execute() outside a render: a clear error
+        try {
+            w->execute(e, 1);
+        } catch (const std::exception& ex) {
+            once = std::string(ex.what()).find("range") != std::string::npos;
+        }
+        CHECK(once);
+        std::filesystem::remove_all(dir);
+    });
+
     test("SetMetadata / CopyMetadata, and metadata into and out of EXR headers (#99)", [] {
         const auto dir = std::filesystem::temp_directory_path() / "welder_md_test";
         std::filesystem::create_directories(dir);
@@ -2991,6 +3498,73 @@ int main(int argc, char** argv) {
             std::string error;auto forward=color::convert(color::kDefaultConfig,color::kLinearRec709,space,&error),back=color::convert(color::kDefaultConfig,space,color::kLinearRec709,&error);CHECK(forward && back);if(!forward || !back)continue;
             float values[3]={.02f,.18f,.9f};forward->apply(values,1,3);back->apply(values,1,3);CHECK_NEAR(values[0],.02,1e-5);CHECK_NEAR(values[2],.9,1e-5);
         }
+#ifdef STRATA_HAVE_OCIO
+        // A relative show config and its LUT resolve from the comp, including when a
+        // config overrides a transfer space with the same name as one supplied by Welder.
+        {
+            namespace fs = std::filesystem;
+            const auto dir = fs::temp_directory_path() / "welder-custom-ocio-test";
+            const auto show = dir / "show color";
+            fs::create_directories(show);
+            std::ofstream(show / "config.ocio")
+                << "ocio_profile_version: 2\nsearch_path: .\nroles: {scene_linear: ShowLinear, default: ShowLinear}\n"
+                   "displays: {Monitor: [!<View> {name: Dailies, colorspace: Cineon}]}\n"
+                   "file_rules: [!<Rule> {name: Default, colorspace: ShowLinear}]\n"
+                   "colorspaces:\n  - !<ColorSpace> {name: ShowLinear, aliases: [lin_rec709], bitdepth: 32f}\n"
+                   "  - !<ColorSpace> {name: Cineon, bitdepth: 32f, from_scene_reference: !<FileTransform> {src: show.cube}}\n";
+            Comp shot;
+            shot.baseDir = dir;
+            shot.project.ocioConfig = "show color/config.ocio";
+            const auto config = color::configOf(&shot);
+            for (const float gain : {0.5f, 0.25f}) {
+                std::ofstream(show / "show.cube") << "LUT_1D_SIZE 2\n0 0 0\n" << gain << " " << gain << " " << gain << "\n";
+                CHECK(color::reloadConfig(config).empty());
+                color::matchProjectSpaces(shot);
+                CHECK(shot.project.workingSpace == "ShowLinear");
+                CHECK(color::defaultView(config, "Monitor") == "Dailies");
+                const auto t = color::convert(config, "lin_rec709", "Cineon", nullptr);
+                CHECK(t != nullptr);
+                if (t) {
+                    float rgb[] = {0.8f, 0.4f, 0.2f};
+                    t->apply(rgb, 1, 3);
+                    CHECK_NEAR(rgb[0], 0.8f * gain, 1e-5);
+                }
+            }
+            fs::remove(show / "show.cube");
+            fs::remove(show / "config.ocio");
+            fs::remove(show);
+            fs::remove(dir);
+        }
+        // The ACES studio config has no "Cineon" or GammaN: DPX / Cineon Writes in an ACEScg comp
+        // used to fail with "unknown colour space 'Cineon'". They're bridged through ACES2065-1.
+        for(const std::string space:{"Cineon","Gamma2.2","rec709"}){
+            std::string error;auto forward=color::convert(color::kDefaultConfig,"ACEScg",space,&error),back=color::convert(color::kDefaultConfig,space,"ACEScg",&error);
+            CHECK(forward && back);if(!forward || !back){std::printf("    ACEScg <-> %s: %s\n",space.c_str(),error.c_str());continue;}
+            for(const float grey:{.02f,.18f,.9f}){  // neutral greys: a log encoding can't hold the negatives an out-of-gamut colour gets
+                float values[3]={grey,grey,grey};forward->apply(values,1,3);back->apply(values,1,3);
+                CHECK_NEAR(values[0],grey,1e-4);CHECK_NEAR(values[1],grey,1e-4);CHECK_NEAR(values[2],grey,1e-4);
+            }
+            CHECK(color::canonical(color::kDefaultConfig,space)==space);
+        }
+        {   // the same grey through ACEScg -> Cineon and linear Rec.709 -> Cineon: 18% grey stays 18% grey
+            std::string error;auto viaAces=color::convert(color::kDefaultConfig,"ACEScg","Cineon",&error),direct=color::convert(color::kDefaultConfig,color::kLinearRec709,"Cineon",&error);
+            float a[3]={.18f,.18f,.18f},b[3]={.18f,.18f,.18f};if(viaAces && direct){viaAces->apply(a,1,3);direct->apply(b,1,3);CHECK_NEAR(a[1],b[1],2e-3);}
+        }
+        {   // a DPX Write with the default colour space in an ACEScg comp renders (and reads back)
+            const auto dir=std::filesystem::temp_directory_path()/"strata_dpx_aces";std::filesystem::create_directories(dir);
+            for(const std::string ext:{".dpx",".cin"}){
+                const auto path=(dir/("aces"+ext)).string();
+                json j={{"strata",1},{"format",{{"width",8},{"height",4}}},{"project",{{"color",{{"config","ocio://studio-config-latest"},{"working","ACEScg"}}}}},
+                        {"nodes",json::array({{{"name","C"},{"type","Constant"},{"params",{{"color",{.18,.18,.18,1}},{"format",{8,4}}}}},
+                                              {{"name","W"},{"type","Write"},{"inputs",{"C"}},{"params",{{"file",path}}}},
+                                              {{"name","R"},{"type","Read"},{"params",{{"file",path}}}}})}};
+                auto c=Comp::fromJson(j,dir);Engine e;bool ok=true;
+                try{c->find("W")->execute(e,1);}catch(const std::exception& ex){ok=false;std::printf("    %s Write in ACEScg: %s\n",ext.c_str(),ex.what());}
+                CHECK(ok);
+                if(ok){auto back=e.renderRegion(c->find("R"),1,Box(0,0,8,4));CHECK_NEAR(back->at(2,2,back->ch("G")),.18,.01);}
+            }
+        }
+#endif
         // Even a callback scheduled after output must be refused before any frame is written.
         {
             auto c = comp(json::array({{{"name","W"},{"type","Write"},{"params",{{"after_render","pass"},{"allow_write_python",true}}}}}));
@@ -5471,6 +6045,11 @@ Connections:  {
             {{"name", "Write1"}, {"type", "Write"}, {"inputs", {"Read1"}},
              {"params", {{"file", "/foreign/show/worker.exr"}, {"raw_data", true}}}},
         }), 4, 4);
+        const auto absolutePlate = mapped->resolvePath("/foreign/show/plate.exr");
+        mapped->project.projectDir = "/foreign/show";
+        mapped->find("Read1")->params.data["file"] = "plate.exr";
+        mapped->find("Write1")->params.data["file"] = "worker.exr";
+        CHECK(fs::path(mapped->resolvePath("plate.exr")) == fs::path(absolutePlate));
         const auto viewer = render(*mapped, "Read1");
         const auto compFile = dir / "comp.weld", mappingFile = dir / "path-mappings.json";
         { std::ofstream file(compFile); file << mapped->toJson(); }
@@ -7665,6 +8244,67 @@ Connections:  {
                 CHECK(e <= 0.5 / ((1 << bits) - 1) + 1e-6);
                 if (e > 0.5 / ((1 << bits) - 1) + 1e-6) std::printf("    DPX n=%d %d-bit: error %g\n", n, bits, e);
             }
+        // Cineon: 10-bit filled words (the usual film scan), 8 and 16-bit; RGB and grey; alpha dropped
+        for (int n : {1, 3, 4})
+            for (int bits : {8, 10, 16}) {
+                auto r = make(37, 23, n, 9);
+                std::string p = (dir / ("c" + std::to_string(n) + "_" + std::to_string(bits) + ".cin")).string();
+                raster::writeCineon(p, r, bits);
+                const auto bytes = raster::readFile(p);
+                CHECK(bytes.size() > 2048 && bytes[0] == 0x80 && bytes[1] == 0x2a && bytes[2] == 0x5f && bytes[3] == 0xd7);
+                auto b = raster::readCineon(p);
+                const int want = n >= 3 ? 3 : 1;
+                CHECK(b.n == want && b.w == r.w && b.h == r.h && b.bits == bits && !b.isFloat);
+                double e = 0;
+                if (b.n == want && b.w == r.w && b.h == r.h)
+                    for (int y = 0; y < r.h; ++y)
+                        for (int x = 0; x < r.w; ++x)
+                            for (int c = 0; c < want; ++c) e = std::max(e, (double)std::fabs(b.at(x, y)[c] - r.at(x, y)[c]));
+                else e = 1e9;
+                CHECK(e <= 0.5 / ((1 << bits) - 1) + 1e-6);
+                if (e > 0.5 / ((1 << bits) - 1) + 1e-6) std::printf("    Cineon n=%d %d-bit: error %g\n", n, bits, e);
+                CHECK(!raster::isFloatFile(p));
+            }
+        {  // a little-endian, tightly packed 10-bit file (as some scanners write), bottom-to-top
+            raster::Raster r = make(5, 2, 3, 3);
+            std::vector<unsigned char> d(1024 + 64, 0);
+            auto p32 = [&](size_t o, uint32_t v) { for (int i = 0; i < 4; ++i) d[o + i] = (unsigned char)(v >> (8 * i)); };
+            d[0] = 0xd7; d[1] = 0x5f; d[2] = 0x2a; d[3] = 0x80;
+            p32(4, 1024);
+            d[192] = 2;  // bottom to top
+            d[193] = 3;
+            for (int c = 0; c < 3; ++c) { d[196 + 28 * c + 2] = 10; p32(196 + 28 * c + 4, 5); p32(196 + 28 * c + 8, 2); }
+            d[681] = 0;  // tightly packed
+            size_t off = 1024;
+            for (int y = 1; y >= 0; --y) {  // file rows bottom first
+                uint64_t acc = 0; int have = 0;
+                for (int x = 0; x < 5; ++x)
+                    for (int c = 0; c < 3; ++c) {
+                        acc = acc << 10 | (uint32_t)std::lround(r.at(x, y)[c] * 1023); have += 10;
+                        if (have >= 32) { have -= 32; p32(off, (uint32_t)(acc >> have)); off += 4; acc &= (uint64_t(1) << have) - 1; }
+                    }
+                if (have) { p32(off, (uint32_t)(acc << (32 - have))); off += 4; }
+            }
+            d.resize(off);
+            std::string p = (dir / "le_packed.cin").string();
+            raster::writeFile(p, d);
+            auto b = raster::readCineon(p);
+            double e = 0;
+            for (size_t i = 0; i < r.px.size(); ++i) e = std::max(e, (double)std::fabs(b.px[i] - r.px[i]));
+            CHECK(b.w == 5 && b.h == 2 && b.n == 3 && e <= 0.5 / 1023 + 1e-6);
+        }
+        {  // through writeImage / readImage with the Read's default Cineon colour space left to the caller
+            raster::Raster r = make(9, 4, 3, 5);
+            std::string p = (dir / "img_any.cin").string();
+            raster::writeCineon(p, r);
+            CHECK(isSupportedImagePath(p) && defaultBitDepth(p) == 10);
+            bool threw = false;
+            try { raster::readCineon((dir / "le_packed.cin").string() + ".missing"); } catch (const std::exception&) { threw = true; }
+            CHECK(threw);
+            threw = false;
+            try { raster::readCineon((dir / "t3_10.dpx").string()); } catch (const std::exception&) { threw = true; }  // not a Cineon file
+            CHECK(threw);
+        }
         // TIFF: every bit depth and compression; a large noisy one makes LZW reset its table
         for (int n : {1, 3, 4})
             for (int bits : {8, 16, 32})
@@ -8005,6 +8645,80 @@ Connections:  {
         render(*nc, "N");
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         std::printf("    1920x1080 perlin, 6 octaves: %.0f ms\n", ms);
+    });
+
+    test("Cryptomatte: custom layers, viewer-only preview and proxy IDs", [] {
+        const ChannelSet channels = {"R", "G", "B", "A", "ActorHitProxyMask00.R", "ActorHitProxyMask00.G",
+                                     "ActorHitProxyMask00.B", "ActorHitProxyMask00.A"};
+        CHECK(crypto::layerNames(channels) == std::vector<std::string>{"ActorHitProxyMask"});
+        CHECK(crypto::layerNames({"R", "G", "FinalImageWorldNormal.X"}).empty());
+        CHECK(crypto::layerNames({"beauty00.R", "beauty00.G", "beauty00.B", "beauty00.A"}).empty());
+        Image beauty(Box(0, 0, 2, 2), {"beauty00.R", "beauty00.G", "beauty00.B", "beauty00.A"});
+        for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+            beauty.px(x, y)[0] = x == 0 && y == 0 ? 2.f : 6.f;
+            beauty.px(x, y)[1] = 1;  // only the first (R, G) rank has coverage
+        }
+        CHECK_NEAR(downsample(beauty, 0.5)->at(0, 0, 0), 5.f, 1e-6);
+        const auto declared = crypto::declaredLayers(json{{"exr/cryptomatte/custom/name", "beauty"}});
+        CHECK(crypto::layerNames(beauty.channels, declared) == std::vector<std::string>{"beauty"});
+        CHECK_NEAR(downsample(beauty, 0.5, declared)->at(0, 0, 0), 6.f, 1e-6);
+        crypto::registerMetadata({{"cryptomatte/custom/name", "beauty"}});
+        CHECK(crypto::layerNames(beauty.channels).empty());
+        CHECK_NEAR(downsample(beauty, 0.5)->at(0, 0, 0), 5.f, 1e-6);
+        CHECK(crypto::hasRankedChannels(beauty.channels));
+        // Two plates use the same channels in the same engine. One declares IDs, the other stores colour.
+        const auto dir = std::filesystem::temp_directory_path() / "welder_crypto_scoped";
+        std::filesystem::create_directories(dir);
+        Format fmt;
+        fmt.width = fmt.height = 2;
+        ExrWriteOptions opts;
+        opts.type = ExrPixelType::Float;
+        const auto ordinary = (dir / "ordinary.exr").string(), custom = (dir / "custom.exr").string();
+        writeExr(ordinary, beauty, fmt, opts);
+        opts.attributes = {{"cryptomatte/custom/name", "beauty"}};
+        writeExr(custom, beauty, fmt, opts);
+        json graph = {{"format", {{"width", 2}, {"height", 2}}}, {"nodes", json::array()}};
+        for (const auto& name : {"Custom", "Ordinary", "Proxy"}) {
+            const std::string node = name;
+            json params = {{"file", node == "Custom" ? custom : ordinary}, {"raw", true}};
+            if (node == "Proxy") params["proxy"] = custom;
+            graph["nodes"].push_back({{"name", node}, {"type", "Read"}, {"params", params}});
+        }
+        auto comp = Comp::fromJson(graph, dir);
+        Engine engine;
+        engine.setScale(0.5);
+        for (const auto& name : {"Custom", "Ordinary", "Proxy"}) {
+            const auto im = engine.renderRegion(comp->find(name), 1, Box(0, 0, 1, 1));
+            CHECK_NEAR(im->at(0, 0, im->ch("beauty00.R")), std::string(name) == "Ordinary" ? 5.f : 6.f, 1e-6);
+            CHECK_NEAR(im->at(0, 0, im->ch("beauty00.G")), std::string(name) == "Ordinary" ? 1.f : 0.75f, 1e-6);
+        }
+        CHECK(!crypto::hasRankedChannels(rgbaChannels()));
+        Image src(Box(0, 0, 2, 2), channels);
+        const float a = crypto::idOf("A"), b = crypto::idOf("B");
+        for (int y = 0; y < 2; ++y)
+            for (int x = 0; x < 2; ++x) {
+                float* p = src.px(x, y);
+                p[0] = p[1] = p[2] = 0.5f;
+                p[3] = 1;
+                p[4] = x == 0 && y == 0 ? a : b;
+                p[5] = 1;
+            }
+        const auto original = src.data;
+        auto normal = crypto::previewImage(src, "ActorHitProxyMask", "");
+        auto selected = crypto::previewImage(src, "ActorHitProxyMask", "A");
+        CHECK(normal && selected && normal->channels == rgbaChannels());
+        CHECK(selected->at(0, 0, selected->ch("R")) > normal->at(0, 0, normal->ch("R")));
+        CHECK_NEAR(selected->at(1, 0, selected->ch("R")), normal->at(1, 0, normal->ch("R")), 1e-6);
+        CHECK(!crypto::previewImage(src, "missing", ""));
+        CHECK(src.data == original);  // display generation cannot change a matte or saved pixels
+        auto reduced = downsample(src, 0.5);
+        const auto layer = crypto::findLayer(reduced->channels, "ActorHitProxyMask");
+        const float* p = reduced->px(0, 0);
+        CHECK(crypto::bitsOf(p[layer.id[0]]) == crypto::bitsOf(b));
+        CHECK(crypto::bitsOf(p[layer.id[1]]) == crypto::bitsOf(a));
+        CHECK_NEAR(p[layer.cov[0]], 0.75f, 1e-6);
+        CHECK_NEAR(p[layer.cov[1]], 0.25f, 1e-6);
+        CHECK_NEAR(p[reduced->ch("R")], 0.5f, 1e-6);
     });
 
     test("CG: Cryptomatte, Defocus, ZDefocus, ScanlineRender motion blur and vectors, VectorBlur", [] {

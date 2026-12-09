@@ -1,10 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
 project(welder VERSION 0.2.6 LANGUAGES C CXX)
-if(WIN32)  # the program icon and version details for both programs
-  enable_language(RC)
-  configure_file(src/ui/welder.rc.in ${CMAKE_BINARY_DIR}/welder.rc @ONLY)
-  set(WELDER_RC ${CMAKE_BINARY_DIR}/welder.rc)
-endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -79,12 +74,15 @@ add_library(strata_core STATIC
   src/core/Expr.cpp
   src/core/NkExport.cpp
   src/core/Comp.cpp
+  src/core/Reference.cpp
   src/core/NetPath.cpp
   src/io/ExrIO.cpp
   src/io/ImageIO.cpp
   src/io/PsdIO.cpp
   src/io/RasterIO.cpp
   src/io/MovieIO.cpp
+  src/io/OiioIO.cpp
+  src/io/Compare.cpp
   src/core/Process.cpp
   src/core/LocalSocket.cpp
   src/core/ScriptApi.cpp
@@ -99,6 +97,7 @@ add_library(strata_core STATIC
   src/nodes/PsychicNodes.cpp
   src/nodes/CreativeNodes.cpp
   src/nodes/CGNodes.cpp
+  src/nodes/RelightNode.cpp
   src/nodes/GroupNodes.cpp
   src/nodes/Cryptomatte.cpp
   src/nodes/NodeUtils.cpp
@@ -141,6 +140,7 @@ add_library(strata_core STATIC
   src/nodes/Geo.cpp
   src/nodes/Scene3D.cpp
   src/nodes/SceneImport.cpp
+  src/nodes/GeoExchange.cpp
   src/nodes/VanishCam.cpp
   third_party/ufbx/ufbx.c
   src/nodes/Scanline.cpp
@@ -185,6 +185,34 @@ else()
   set(WELDER_VERSION_FULL "${PROJECT_VERSION}")
 endif()
 target_compile_definitions(strata_core PUBLIC STRATA_VERSION="${WELDER_VERSION_FULL}")
+# The GitHub repository this build belongs to: where Help > Check for Updates looks for releases and
+# where bug reports go. Team / studio builds set their own fork so artists aren't offered a build
+# without the team's changes (-DWELDER_GITHUB_REPO=owner/name).
+set(WELDER_GITHUB_REPO "anishsreedhar/welder" CACHE STRING "GitHub owner/name for updates and bug reports")
+target_compile_definitions(strata_core PUBLIC WELDER_GITHUB_REPO="${WELDER_GITHUB_REPO}")
+set(WELDER_DISPLAY_VERSION "${WELDER_VERSION_FULL}")
+set(WELDER_FILE_BUILD 0)
+if(WELDER_GITHUB_REPO STREQUAL "anishsreedhar/welder")
+  set(WELDER_PFX_BUILD "001" CACHE STRING "PFX package build number")
+  string(LENGTH "${WELDER_PFX_BUILD}" _pfx_build_digits)
+  if(NOT WELDER_PFX_BUILD MATCHES "^[0-9]+$" OR _pfx_build_digits GREATER 9)
+    message(FATAL_ERROR "WELDER_PFX_BUILD must contain a numeric build number of up to nine digits")
+  endif()
+  string(REGEX REPLACE "^0+([0-9])" "\\1" WELDER_FILE_BUILD "${WELDER_PFX_BUILD}")
+  if(WIN32 AND WELDER_FILE_BUILD GREATER 65535)
+    message(FATAL_ERROR "Windows file version components must fit in 16 bits")
+  endif()
+  set(WELDER_DISPLAY_VERSION "${WELDER_VERSION_FULL} / PFX Build ${WELDER_PFX_BUILD}")
+  set_property(SOURCE src/core/Update.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    WELDER_UPDATE_VERSION="pfx/${WELDER_VERSION_FULL}/build-${WELDER_PFX_BUILD}")
+endif()
+set_property(SOURCE src/core/Update.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  WELDER_DISPLAY_VERSION="${WELDER_DISPLAY_VERSION}")
+if(WIN32)
+  enable_language(RC)
+  configure_file(src/ui/welder.rc.in ${CMAKE_BINARY_DIR}/welder.rc @ONLY)
+  set(WELDER_RC ${CMAKE_BINARY_DIR}/welder.rc)
+endif()
 # dev builds find tools/python (the welder module for scripts) in the source tree
 set_source_files_properties(src/core/ScriptApi.cpp PROPERTIES COMPILE_DEFINITIONS WELDER_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
@@ -249,7 +277,22 @@ endif()
 # ---------------------------------------------------------------- OpenColorIO (colour management)
 # Build it with tools/build_ocio.sh, then configure with -DSTRATA_OCIO_DIR=<install dir>.
 set(STRATA_OCIO_DIR "" CACHE PATH "OpenColorIO install prefix (static, from tools/build_ocio.sh)")
-if(STRATA_OCIO_DIR)
+if(OpenColorIO_DIR)
+  # A packaged OCIO SDK provides its own compiler flags, import library and headers.
+  find_package(OpenColorIO 2.5 CONFIG REQUIRED)
+  target_link_libraries(strata_core PRIVATE OpenColorIO::OpenColorIO)
+  target_compile_definitions(strata_core PUBLIC STRATA_HAVE_OCIO=1)
+  get_target_property(_ocio_type OpenColorIO::OpenColorIO TYPE)
+  if(MSVC AND _ocio_type STREQUAL "SHARED_LIBRARY")
+    get_filename_component(_msvc_bin "${CMAKE_LINKER}" DIRECTORY)
+    add_custom_command(TARGET strata_core POST_BUILD
+      COMMAND ${CMAKE_COMMAND} "-DOCIO_DLL=$<TARGET_FILE:OpenColorIO::OpenColorIO>"
+              "-DDEST=$<TARGET_FILE_DIR:strata_core>" "-DDUMPBIN=${_msvc_bin}/dumpbin.exe"
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stage_ocio_windows.cmake"
+      VERBATIM)
+  endif()
+  message(STATUS "OCIO: using SDK at ${OpenColorIO_DIR}")
+elseif(STRATA_OCIO_DIR)
   set(_ocio_libs)
   # Static archives only: a shared lib that slips into the prefix (zlib installs libz.1.dylib on
   # macOS) would be linked by @rpath and the shipped app couldn't start on any other machine.
@@ -282,11 +325,21 @@ endif()
 
 # ---------------------------------------------------------------- Blender bridge script (embedded)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/blender/strata_bridge.py STRATA_BRIDGE_PY)
+# Keep individual raw literals below the MSVC 16 KiB limit without changing script bytes.
+string(REPLACE "\n" "\n)STRATAPY\"\nR\"STRATAPY(" STRATA_BRIDGE_PY "${STRATA_BRIDGE_PY}")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/BlenderBridgeScript.h.tmp
      "// Generated from blender/strata_bridge.py\n#pragma once\nstatic const char* const kStrataBridgeScript = R\"STRATAPY(${STRATA_BRIDGE_PY})STRATAPY\";\n")
 configure_file(${CMAKE_CURRENT_BINARY_DIR}/generated/BlenderBridgeScript.h.tmp
                ${CMAKE_CURRENT_BINARY_DIR}/generated/BlenderBridgeScript.h COPYONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/blender/strata_bridge.py)
+# ReadGeo's reader for Alembic / USD / FBX / glTF (run in Blender)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/blender/strata_geo_import.py STRATA_GEO_IMPORT_PY)
+string(REPLACE "\n" "\n)STRATAPY\"\nR\"STRATAPY(" STRATA_GEO_IMPORT_PY "${STRATA_GEO_IMPORT_PY}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/GeoImportScript.h.tmp
+     "// Generated from blender/strata_geo_import.py\n#pragma once\nstatic const char* const kStrataGeoImportScript = R\"STRATAPY(${STRATA_GEO_IMPORT_PY})STRATAPY\";\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/generated/GeoImportScript.h.tmp
+               ${CMAKE_CURRENT_BINARY_DIR}/generated/GeoImportScript.h COPYONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/blender/strata_geo_import.py)
 target_include_directories(strata_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # ---------------------------------------------------------------- FFmpeg (optional: movie Read / Write)
@@ -301,6 +354,15 @@ if(STRATA_FFMPEG_DIR)
     endif()
     list(APPEND _ff_libs ${_ff_${l}})
   endforeach()
+  # swresample: the comp's audio track (decoded to float for the timeline and playback). FFmpeg builds
+  # from before it was added to tools/build_ffmpeg.sh have none: movies still work, without audio.
+  find_library(_ff_swresample NAMES swresample swresample.lib PATHS ${STRATA_FFMPEG_DIR}/lib NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  if(_ff_swresample)
+    list(INSERT _ff_libs 2 ${_ff_swresample})  # after avcodec, before avutil
+    target_compile_definitions(strata_core PUBLIC STRATA_HAVE_SWRESAMPLE=1)
+  else()
+    message(STATUS "FFmpeg: no libswresample in ${STRATA_FFMPEG_DIR}: no audio (rebuild it with tools/build_ffmpeg.sh)")
+  endif()
   # zlib: OCIO's static one if present (never a shared one from there: see OCIO above), else the system's
   set(_strata_suffixes ${CMAKE_FIND_LIBRARY_SUFFIXES})
   if(NOT WIN32)
@@ -337,6 +399,56 @@ else()
   message(STATUS "FFmpeg: not configured (STRATA_FFMPEG_DIR): no movie files")
 endif()
 
+# ---------------------------------------------------------------- OpenImageIO (optional: more Read formats)
+# Off by default. Build it with tools/build_oiio.sh (it needs the OCIO build), then configure with
+# -DSTRATA_OIIO_DIR=<install dir>: a Read then opens through OIIO what Welder's own readers can't.
+set(STRATA_OIIO_DIR "" CACHE PATH "OpenImageIO install prefix (static build or Windows shared SDK)")
+if(MSVC AND STRATA_OIIO_DIR AND EXISTS "${STRATA_OIIO_DIR}/bin/OpenImageIO.dll")
+  # Restrict these headers to the fallback reader. Welder's own EXR reader uses its vendored SDK.
+  set_property(SOURCE src/io/OiioIO.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${STRATA_OIIO_DIR}/include")
+  set_property(SOURCE src/io/OiioIO.cpp APPEND PROPERTY COMPILE_DEFINITIONS STRATA_HAVE_OIIO=1)
+  foreach(l OpenImageIO OpenImageIO_Util)
+    find_library(_welder_oiio_import NAMES ${l} PATHS "${STRATA_OIIO_DIR}/lib" NO_DEFAULT_PATH)
+    if(NOT _welder_oiio_import)
+      message(FATAL_ERROR "OpenImageIO SDK ${STRATA_OIIO_DIR} has no import library for ${l}")
+    endif()
+    target_link_libraries(strata_core PUBLIC "${_welder_oiio_import}")
+    unset(_welder_oiio_import CACHE)
+  endforeach()
+  message(STATUS "OpenImageIO: using Windows shared SDK at ${STRATA_OIIO_DIR}")
+elseif(STRATA_OIIO_DIR)
+  if(NOT STRATA_OCIO_DIR)
+    message(FATAL_ERROR "STRATA_OIIO_DIR needs STRATA_OCIO_DIR (OpenImageIO links OpenColorIO)")
+  endif()
+  set(_oiio_libs)
+  set(_strata_suffixes ${CMAKE_FIND_LIBRARY_SUFFIXES})
+  if(NOT WIN32)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
+  endif()
+  # then the OpenEXR / Imath it was built with (the same third_party sources, so the same code as
+  # strata_openexr; listed again here because CMake drops a repeated archive from the link line)
+  foreach(l OpenImageIO OpenImageIO_Util tiff png16 jpeg OpenEXRUtil OpenEXR IlmThread Iex OpenEXRCore Imath)
+    find_library(_oiio_${l} NAMES ${l} lib${l} PATHS ${STRATA_OIIO_DIR}/lib NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    if(_oiio_${l})
+      list(APPEND _oiio_libs ${_oiio_${l}})
+    elseif(NOT l STREQUAL "png16" AND NOT l STREQUAL "jpeg")
+      message(FATAL_ERROR "OpenImageIO in ${STRATA_OIIO_DIR} has no lib${l}")
+    endif()
+  endforeach()
+  set(CMAKE_FIND_LIBRARY_SUFFIXES ${_strata_suffixes})
+  target_include_directories(strata_core SYSTEM PRIVATE ${STRATA_OIIO_DIR}/include)
+  # after OIIO: OpenColorIO (the same build Welder links) and zlib
+  target_link_libraries(strata_core PUBLIC ${_oiio_libs} ${_ocio_libs})
+  if(NOT WIN32)
+    target_link_libraries(strata_core PUBLIC ${CMAKE_DL_LIBS})
+  endif()
+  target_compile_definitions(strata_core PUBLIC STRATA_HAVE_OIIO=1)
+  target_compile_definitions(strata_core PRIVATE OIIO_STATIC_DEFINE=1)
+  message(STATUS "OpenImageIO: using ${STRATA_OIIO_DIR}")
+else()
+  message(STATUS "OpenImageIO: not configured (STRATA_OIIO_DIR): Welder's own readers only")
+endif()
+
 # ---------------------------------------------------------------- ncnn (optional: the RIFE node)
 # Build it with tools/build_ncnn.sh, then configure with -DSTRATA_NCNN_DIR=<install dir>.
 # Models: tools/fetch_rife_models.sh puts them in models/rife.
@@ -364,7 +476,7 @@ if(NOT MSVC)
 endif()
 
 # ---------------------------------------------------------------- CLI
-add_executable(welder src/cli/main.cpp ${WELDER_RC})
+add_executable(welder src/cli/main.cpp src/cli/Stress.cpp ${WELDER_RC})
 target_link_libraries(welder PRIVATE strata_core)
 
 # ---------------------------------------------------------------- tests
@@ -405,6 +517,8 @@ endif()
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+  add_test(NAME stress_workspace
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/stress_workspace.py $<TARGET_FILE:welder>)
   # the scripting API end to end: a Python script driving the command-line program
   add_test(NAME python_api
            COMMAND welder python tests/python_api_test.py ${CMAKE_BINARY_DIR}/python-api-test --python ${Python3_EXECUTABLE}
@@ -416,6 +530,9 @@ if(Python3_FOUND)
   add_test(NAME ml_worker
            COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_worker.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  add_test(NAME ml_learnfix
+           COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_learnfix.py
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME ml_imagegen
            COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_imagegen.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -423,7 +540,15 @@ if(Python3_FOUND)
            COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_corridorkey.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME nk_importer
-           COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_nk2strata.py
+           COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_nk2strata.py
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  # F3: `welder compare` and tools/nk_compare.py (.nk imports against reference renders)
+  add_test(NAME nk_compare
+           COMMAND ${CMAKE_COMMAND} -E env WELDER_BIN=$<TARGET_FILE:welder> ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_nk_compare.py
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  # R11: WriteGeo / ReadGeo / BlenderRender lights through a real Blender (skipped without one)
+  add_test(NAME geo_exchange
+           COMMAND ${CMAKE_COMMAND} -E env WELDER_BIN=$<TARGET_FILE:welder> ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_geo_exchange.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   # The user manual (Help > User Manual) beside the built editor; the packages make their own.
   if(WIN32)
@@ -488,6 +613,7 @@ if(STRATA_BUILD_UI)
     src/ui/McpService.cpp
     src/ui/ScriptEditor.cpp
     src/ui/Timeline.cpp
+    src/ui/AudioPlayer.cpp
     src/ui/PanelKit.cpp
     src/ui/FileBrowser.cpp
     src/ui/ProjectPanel.cpp
@@ -521,7 +647,18 @@ if(STRATA_BUILD_UI)
     target_link_libraries(welder_font_render_tests PRIVATE dwrite)
   endif()
   add_test(NAME font_render COMMAND welder_font_render_tests)
-  target_link_libraries(welder_ui PRIVATE strata_core strata_imgui)
+  # miniaudio: the editor's audio playback (third_party/miniaudio; its backends load at run time)
+  add_library(strata_miniaudio STATIC third_party/miniaudio/miniaudio.c)
+  target_include_directories(strata_miniaudio PUBLIC third_party/miniaudio)
+  if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(strata_miniaudio PUBLIC ${CMAKE_DL_LIBS} Threads::Threads m)
+  endif()
+  target_link_libraries(welder_ui PRIVATE strata_core strata_imgui strata_miniaudio)
+  if(MSVC)
+    # The Windows GUI target uses a standard main(argc, argv).
+    target_link_options(welder_ui PRIVATE /ENTRY:mainCRTStartup)
+  endif()
   if(WIN32)
     target_link_libraries(welder_ui PRIVATE dwrite)
   endif()

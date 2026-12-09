@@ -720,7 +720,7 @@ int main(int argc, char** argv) {
         app.message(lastStartFailed
                         ? "Welder didn't finish starting last time, so it started in safe mode: no splash screen, no "
                           "floating panel windows, and the default layout (the old one is kept as layout.ini.bak). "
-                          "If this keeps happening, please report it at github.com/weldereffects/welder/issues"
+                          "If this keeps happening, please report it at github.com/" WELDER_GITHUB_REPO "/issues"
                         : "Safe mode: no splash screen, no floating panel windows, the default layout");
 
     bool layoutBuilt = false, confirmQuit = false, focusGraph = true;
@@ -870,6 +870,7 @@ int main(int argc, char** argv) {
         ImGui::DockSpaceOverViewport(dock, vp, ui.maximized.empty() ? 0 : ImGuiDockNodeFlags_KeepAliveOnly);
         mark("frame setup");
         drawMenuBar(app, ui);
+        if (!app.panelsToExpand.empty()) ui.closedPanels.erase("Properties");
         mark("menu bar");
         {
             struct PanelFn { const char* name; void (*fn)(App&, UiState&); };
@@ -930,6 +931,7 @@ int main(int argc, char** argv) {
                 if (!f.empty()) ImGui::SetWindowFocus(f.c_str());
             }
         }
+        drawFloatPanels(app, ui);
         paneMenu.drawEmptyPanes();
         if (!ui.focusPanel.empty()) {
             ImGui::SetWindowFocus(ui.focusPanel.c_str());

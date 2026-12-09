@@ -1,6 +1,7 @@
 // Root settings: compact reference layout, with project-owned values and
 // undoable edits.
 #include "PanelKit.h"
+#include "AudioPlayer.h"
 #include "Panels.h"
 #include "ScriptRunner.h"
 #include "color/Color.h"
@@ -235,6 +236,22 @@ void formatMenu(App &app) {
         if (ImGui::Button("Cancel"))
             ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
+    }
+}
+void audioTab(App& app,UiState& ui) {
+    auto& c=*app.comp;
+    row("audio file");
+    if(field("##audio",c.project.audioFile,remaining()-23)){auto v=fieldValue("##audio");edit(app,[v](Comp& cc){cc.project.audioFile=v;});}
+    ImGui::SameLine(0,3);if(folderButton("##audiofile"))openFileDialog(ui,"Comp audio",false,{".wav",".aif",".aiff",".mp3",".flac",".mov",".mp4"},[&app](const std::string& file){edit(app,[file](Comp& cc){cc.project.audioFile=file;});});
+    row("starts at frame");double start=c.project.audioStart;if(kit::valueField("##audioStart",&start,90,nullptr,false,1))edit(app,[start](Comp& cc){cc.project.audioStart=start;});
+    row("gain dB");double gain=c.project.audioGainDb;if(kit::valueField("##audioGain",&gain,90,nullptr,false,.1,-60,24))edit(app,[gain](Comp& cc){cc.project.audioGainDb=gain;});
+    kit::skipLabel();bool mute=c.project.audioMute;if(kit::checkbox("mute",&mute))edit(app,[mute](Comp& cc){cc.project.audioMute=mute;});
+    tip("Comp audio is played with the Viewer, shown in the timeline and used by movie Writes without their own audio file.");
+    if(!c.project.audioFile.empty()){
+        kit::skipLabel();auto& player=audioPlayer();const auto error=player.error();
+        if(player.loading())ImGui::TextDisabled("reading...");
+        else if(!error.empty())ImGui::TextWrapped("%s",error.c_str());
+        else if(auto track=player.track()){const double seconds=track->audio->seconds();ImGui::TextDisabled("%d:%05.2f, %.0f frames at %g fps",(int)(seconds/60),std::fmod(seconds,60.),seconds*c.fps,c.fps);}
     }
 }
 void root(App &app, UiState &ui, float height) {
@@ -744,11 +761,12 @@ void drawProjectPanel(App &app, UiState &ui, bool *keepOpen) {
         ImGui::BeginChild("##projectbody", ImVec2(0, panelHeight), ImGuiChildFlags_Borders);
         if (ImGui::BeginTabBar("##projecttabs", ImGuiTabBarFlags_NoTooltip)) {
             const char *forced = std::getenv("STRATA_TEST_PROJECT_TAB");
-            for (const char *tab : {"Root", "Color", "Views", "Python", "Font", "User"}) {
+            for (const char *tab : {"Root", "Color", "Views", "Python", "Font", "User", "Audio"}) {
                 ImGuiTabItemFlags flags = forced && std::strcmp(forced, tab) == 0 ? ImGuiTabItemFlags_SetSelected : 0;
                 ImGui::SetNextItemWidth(ImGui::CalcTextSize(tab).x + 24);
                 if (ImGui::BeginTabItem(tab, nullptr, flags)) {
                     const float height = panelHeight - 35;
+                    if (std::strcmp(tab, "Audio") == 0)audioTab(app,ui);
                     if (std::strcmp(tab, "Root") == 0)
                         root(app, ui, height);
                     if (std::strcmp(tab, "Color") == 0) {

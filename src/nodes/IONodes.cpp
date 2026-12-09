@@ -168,7 +168,7 @@ public:
             if(!isFloatFile(p) && comp && comp->project.settings.contains("integer16_space") && integer16File(p))
                 cs=color::projectFileSpace(comp,"integer16_space",cs);
             if(movie::isMoviePath(p)){const auto transfer=movie::probe(p).transfer;if(!transfer.empty())cs=transfer;}
-            else{std::string ext=std::filesystem::path(p).extension().string();for(char& c:ext)c=(char)std::tolower((unsigned char)c);if(ext==".dpx"){std::ifstream f(p,std::ios::binary);f.seekg(801);char transfer=0;if(f.get(transfer)){if(transfer==1 || transfer==3)cs="Cineon";else if(transfer==2)cs="linear";else if(transfer==6)cs="rec709";}cs=color::projectFileSpace(comp,"log_space",cs);}}
+            else{std::string ext=std::filesystem::path(p).extension().string();for(char& c:ext)c=(char)std::tolower((unsigned char)c);if(ext==".cin")cs=color::projectFileSpace(comp,"log_space","Cineon");else if(ext==".dpx"){std::ifstream f(p,std::ios::binary);f.seekg(801);char transfer=0;if(f.get(transfer)){if(transfer==1 || transfer==3)cs="Cineon";else if(transfer==2)cs="linear";else if(transfer==6)cs="rec709";}cs=color::projectFileSpace(comp,"log_space",cs);}}
         }
         if (cs == color::workingOf(comp)) return isFloatFile(p) ? "" : cs;
         return cs;
@@ -361,12 +361,12 @@ public:
                 }
                 Format target = scaledFormat(fullFmt, scale);
                 auto r = std::make_shared<ExrFile>(*full);
-                r->image = resizeTo(*full->image, full->format, target);
+                r->image = resizeTo(*full->image, full->format, target, crypto::declaredLayers(full->attributes));
                 r->format = target;
                 return r;
             }
             auto r = std::make_shared<ExrFile>(*full);
-            r->image = downsample(*full->image, scale);
+            r->image = downsample(*full->image, scale, crypto::declaredLayers(full->attributes));
             r->format = scaledFormat(full->format, scale);
             return r;
         });
@@ -443,7 +443,11 @@ public:
             }
     }
     // A box / bilinear resize of a whole frame to another format.
-    static std::shared_ptr<Image> resizeTo(const Image& src, const Format& from, const Format& to) {
+    static std::shared_ptr<Image> resizeTo(const Image& src, const Format& from, const Format& to,
+                                           const std::vector<std::string>& declared) {
+        std::vector<crypto::Layer> layers;
+        for (const auto& name : crypto::layerNames(src.channels, declared)) layers.push_back(crypto::findLayer(src.channels, name));
+        std::vector<crypto::CoverageRanks> ranks(layers.size());
         auto out = std::make_shared<Image>(to.box(), src.channels);
         const double sx = (double)from.width / to.width, sy = (double)from.height / to.height;
         const int n = src.nch();
@@ -463,10 +467,12 @@ public:
                         if (w <= 0) continue;
                         const float* s = src.px(i, j);
                         for (int c = 0; c < n; ++c) o[c] += (float)(w * s[c]);
+                        for (size_t k = 0; k < layers.size(); ++k) ranks[k].add(s, layers[k], (float)w);
                         wsum += w;
                     }
                 if (wsum > 0)
                     for (int c = 0; c < n; ++c) o[c] = (float)(o[c] / wsum);
+                for (size_t k = 0; k < layers.size(); ++k) ranks[k].write(o, layers[k], wsum > 0 ? (float)(1 / wsum) : 0);
             }
         return out;
     }
@@ -502,7 +508,40 @@ public:
             if (h->attributes.is_object())
                 for (auto& [k, v] : h->attributes.items()) md["exr/" + k] = v;
         }
+        fileTimecode(p, *ff, md);
         return md;
+    }
+    // The timecode the file carries, as "timecode" and "fps" (what AddTimeCode sets), so a Write
+    // downstream keeps it and the viewer shows it: an EXR's TimeCode attribute, a DPX's TV header,
+    // a movie's start timecode plus the frame's place in it. Nothing for files without one.
+    void fileTimecode(const std::string& p, int ff, json& md) {
+        try {
+            if (movie::isMoviePath(p)) {
+                const movie::Info in = movie::probe(p);
+                if (!in.timecode.empty()) {
+                    md["timecode"] = movie::addFrames(in.timecode, ff - 1, in.fps);
+                    md["fps"] = in.fps;
+                }
+                return;
+            }
+            std::string e = std::filesystem::path(p).extension().string();
+            for (auto& c : e) c = (char)std::tolower((unsigned char)c);
+            if (e == ".exr") {
+                if (md.contains("exr/timeCode") && md["exr/timeCode"].is_string()) {
+                    md["timecode"] = md["exr/timeCode"];
+                    if (md.contains("exr/framesPerSecond") && md["exr/framesPerSecond"].is_number())
+                        md["fps"] = md["exr/framesPerSecond"];
+                }
+            } else if (e == ".dpx") {
+                const raster::FileTimecode t = raster::dpxTimecode(p);
+                if (!t.timecode.empty()) {
+                    md["timecode"] = t.timecode;
+                    if (t.fps > 0) md["fps"] = t.fps;
+                }
+            }
+        } catch (...) {
+            // a file that can't be read has no timecode; load() reports the error
+        }
     }
     json info(Engine& e, double frame) override {
         json j = json::object();
@@ -878,7 +917,7 @@ public:
             std::string working = color::workingOf(comp);
             if(cs=="default"){
                 std::string ext=std::filesystem::path(p).extension().string();for(char& c:ext)c=(char)std::tolower((unsigned char)c);
-                cs=fl?color::projectFileSpace(comp,"float_space",working):movie::isMoviePath(p)?"Gamma2.2":ext==".dpx"?color::projectFileSpace(comp,"log_space","Cineon"):(o.bitDepth>0?o.bitDepth:defaultBitDepth(p))>8?color::projectFileSpace(comp,"integer16_space",color::defaultIntegerSpace(comp)):color::defaultIntegerSpace(comp);
+                cs=fl?color::projectFileSpace(comp,"float_space",working):movie::isMoviePath(p)?"Gamma2.2":(ext==".dpx" || ext==".cin")?color::projectFileSpace(comp,"log_space","Cineon"):(o.bitDepth>0?o.bitDepth:defaultBitDepth(p))>8?color::projectFileSpace(comp,"integer16_space",color::defaultIntegerSpace(comp)):color::defaultIntegerSpace(comp);
                 if(ext==".dpx" && params.str("dpx_transfer","auto")=="auto")o.dpxTransfer=1;
             }
             if(o.aces)cs="ACES2065-1";
@@ -950,6 +989,11 @@ private:
             mo.timecode=params.flag("write_timecode",true)?o.timecode:"";
             if(!params.str("audio_file").empty())mo.audioFile=comp->resolvePath(params.str("audio_file"));
             mo.audioOffset=params.num("audio_offset",frame,0)/(params.str("audio_units","seconds")=="frames"?mo.fps:1.);
+            // no file of its own: the comp's sound track (Project Settings), lined up with the first frame written
+            if(mo.audioFile.empty() && params.flag("comp_audio",true) && !comp->project.audioFile.empty() && !comp->project.audioMute){
+                mo.audioFile=comp->resolvePath(comp->project.audioFile);
+                mo.audioOffset+=(comp->project.audioStart-frame)/std::max(1e-6,comp->fps);
+            }
             if(params.str("codec_family")=="Motion JPEG A")mo.codecTag="mjpa";
             mo.quality = (int)params.num("quality", frame, 90);
             mo.encoder = params.str("encoder", "auto");

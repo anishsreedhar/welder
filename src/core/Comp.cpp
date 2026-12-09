@@ -1,5 +1,6 @@
 #include <map>
 #include "Comp.h"
+#include "Reference.h"
 #include "NetPath.h"
 
 #include <algorithm>
@@ -65,6 +66,7 @@ std::unique_ptr<Comp> Comp::loadFile(const std::filesystem::path& p) {
     }
     auto c = fromJson(j, std::filesystem::path(absolutePath(p.string())).parent_path());
     c->scriptPath = absolutePath(p.string());
+    refs::reloadAll(*c);  // referenced groups: their contents from the shared file's version
     return c;
 }
 
@@ -108,6 +110,13 @@ std::unique_ptr<Comp> Comp::fromJson(const json& j, const std::filesystem::path&
             c->project.hasInOut = true;
             c->project.inPoint = p["in_out"][0].get<double>();
             c->project.outPoint = p["in_out"][1].get<double>();
+        }
+        if (p.contains("audio") && p["audio"].is_object()) {
+            const auto& a = p["audio"];
+            c->project.audioFile = a.value("file", "");
+            c->project.audioStart = a.value("start", 1.0);
+            c->project.audioGainDb = a.value("gain_db", 0.0);
+            c->project.audioMute = a.value("mute", false);
         }
     }
     if (j.contains("frame_range") && j["frame_range"].size() == 2) {
@@ -232,6 +241,9 @@ json Comp::toJson() const {
     if (project.hasInOut) p["in_out"] = {project.inPoint, project.outPoint};
     if (project.timelineRange != "global" || project.customFirst != 1 || project.customLast != 100)
         p["timeline"] = {{"range", project.timelineRange}, {"custom", {project.customFirst, project.customLast}}};
+    if (!project.audioFile.empty())
+        p["audio"] = {{"file", project.audioFile}, {"start", project.audioStart}, {"gain_db", project.audioGainDb},
+                      {"mute", project.audioMute}};
     if (!p.empty()) j["project"] = p;
     j["nodes"] = json::array();
     for (auto& n : nodes) {
@@ -446,6 +458,14 @@ std::string absolutePath(const std::string& p) {
     return ec ? p : a.string();
 }
 
+std::filesystem::path Comp::projectBaseDir() const {
+    const auto& dir = project.projectDir;
+    if (dir.empty()) return baseDir;
+    // Keep a foreign POSIX root intact on Windows until its full path can be mapped.
+    if (dir.front() == '/' || isAbsolutePath(dir)) return dir;
+    return baseDir / dir;
+}
+
 std::string Comp::resolvePath(const std::string& original) const {
     std::string expanded = original;
     std::string hero = "main";
@@ -458,16 +478,11 @@ std::string Comp::resolvePath(const std::string& original) const {
             expanded.replace(at, 2, replacement); at += replacement.size();
         }
     }
-    const std::string p=netpath::substitute(expanded);
-    if (p.empty() || isAbsolutePath(p)) return p;
-    std::filesystem::path fp(p);
-    std::filesystem::path base = baseDir;
-    if (!project.projectDir.empty()) {
-        std::filesystem::path pd(project.projectDir);
-        base = isAbsolutePath(project.projectDir) || baseDir.empty() ? pd : baseDir / pd;
-    }
-    if (base.empty()) return p;
-    return (base / fp).string();
+    const std::string mapped = netpath::substitute(expanded);
+    if (mapped.empty() || isAbsolutePath(mapped)) return mapped;
+    const auto base = projectBaseDir();
+    if (base.empty()) return mapped;
+    return netpath::substitute((base / mapped).string());
 }
 
 std::string Comp::defaultWriteFile() const {

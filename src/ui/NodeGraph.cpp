@@ -22,6 +22,7 @@
 #include <sstream>
 #include "core/NetPath.h"
 #include "nodes/NodeUtils.h"
+#include "nodes/GeoExchange.h"
 #include "nodes/Keyer.h"
 #include "nodes/PrecompNode.h"
 #include "io/MovieIO.h"
@@ -528,7 +529,7 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
         const ImVec2 at0 = ui.graph.createAt;
         const bool atValid = ui.graph.createAtValid;
         openFileDialog(ui, "Read File(s)", false,
-                       {".exr", ".dpx", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".mov", ".mp4", ".mkv",
+                       {".exr", ".dpx", ".cin", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".mov", ".mp4", ".mkv",
                         ".avi", ".mxf", ".m4v", ".webm", ".mts"},
                        [&app, &ui, at0, atValid, branch](const std::string& path) {
                            // the first at the click, the next ones beside it
@@ -702,14 +703,14 @@ static void graphImportFiles(App& app, UiState& ui, const std::vector<std::strin
             return;
         }
         const std::string e = ext(p);
-        if (isSupportedImagePath(p) || movie::isMoviePath(p)) {
+        if (isReadableImagePath(p) || movie::isMoviePath(p)) {
             std::string pat = sequencePatternFor(p);
             if (seen.insert(pat).second) make.push_back({"Read", {{"file", pat}}});
         } else if (depth > 0) {
             return;  // a folder's other files: ignored
         } else if (e == ".nk" || e == ".nkind" || e == ".nknc") nkFiles.push_back(p);
         else if (brand::isCompFile(p)) comps.push_back(p);
-        else if (e == ".obj") make.push_back({"ReadGeo", {{"file", p}}});
+        else if (e == ".obj" || geoexchange::viaBlender(p)) make.push_back({"ReadGeo", {{"file", p}}});
         else if (e == ".ply") make.push_back({"ReadSplat", {{"file", p}}});
         else if (luts.count(e)) make.push_back({"OCIOFileTransform", {{"file", p}}});
         else if (e == ".gizmo" || e == ".sgizmo") {
@@ -916,7 +917,7 @@ static bool graphPasteFootage(App& app, UiState& ui, const std::string& clip) {
         path = path.substr(1, path.size() - 2);
     namespace fs = std::filesystem;
     try {
-        const bool image = isSupportedImagePath(path);
+        const bool image = isReadableImagePath(path);
         const bool movie = movie::isMoviePath(path);
         path = app.comp->resolvePath(path);
         std::error_code ec;

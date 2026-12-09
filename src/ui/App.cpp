@@ -14,6 +14,7 @@
 #include "color/Color.h"
 
 #include "nodes/NodeUtils.h"
+#include "nodes/Cryptomatte.h"
 #include "nodes/Planar.h"
 #include "nodes/CamSolve.h"
 #include "nodes/CameraTrackerNode.h"
@@ -339,7 +340,8 @@ void App::infoLoop() {
 ImagePtr App::renderCached(Engine& e, Node* n, double f, const Box& show, bool* fromDisk) {
     if (fromDisk) *fromDisk = false;
     // proxy / preview passes and RAM hits don't need the disk
-    if (!disk_ || e.isCached(n, f, show)) return e.renderRegion(n, f, show);
+    if (!disk_ || e.isCached(n, f, show) || crypto::hasRankedChannels(e.channels(n, f)))
+        return e.renderRegion(n, f, show);  // the viewer's disk cache stores half floats
     const uint64_t key = DiskCache::key(e.hash(n, f), show);
     if (ImagePtr img = disk_->load(key)) {
         if (fromDisk) *fromDisk = true;
@@ -398,7 +400,7 @@ void App::loadSettings() {
                 updateFound.notes = u.value("notes", std::string());
                 updateFound.published = u.value("published", std::string());
             }
-            if (update::compareVersions(updateFound.version, STRATA_VERSION) <= 0) updateFound = {};  // installed since
+            if (update::compareVersions(updateFound.version, update::installedVersion()) <= 0) updateFound = {};  // installed since
             cacheDirSetting = j.value("cache_dir", std::string());
             setCacheRoot(cacheDirSetting);
         }
@@ -1324,7 +1326,8 @@ void App::storeFrame(const ViewResult& r, uint64_t gen, double scale, const Box&
     // (WELDER_FLOAT_FRAME_CACHE=1: full floats, as before - for comparisons)
     static const bool asFloat = std::getenv("WELDER_FLOAT_FRAME_CACHE") != nullptr;
     CachedFrame cf{r, nullptr, nullptr, gen, scale, region, compare, 0, r.content};
-    if (!asFloat) {
+    const auto hasIds = [](const ImagePtr& im) { return im && crypto::hasRankedChannels(im->channels); };
+    if (!asFloat && !hasIds(r.image) && !hasIds(r.imageB)) {
         cf.image = HalfImage::pack(r.image);
         cf.imageB = HalfImage::pack(r.imageB);
         cf.r.image = cf.r.imageB = nullptr;
@@ -3280,13 +3283,9 @@ void App::frameServerLoop(const RenderRequest& r, const std::vector<Node*>& writ
     {
         std::shared_lock<std::shared_timed_mutex> cl(compM);
         json j = comp->toJson();
-        fs::path base = comp->baseDir;
-        if (!comp->project.projectDir.empty()) {
-            fs::path pd(comp->project.projectDir);
-            base = isAbsolutePath(comp->project.projectDir) || base.empty() ? pd : base / pd;
-        }
-        if (base.empty()) base = fs::current_path(ec);
-        j["project"]["project_directory"] = absolutePath(base.string());
+        const auto base = comp->projectBaseDir().string();
+        j["project"]["project_directory"] = base.empty() ? fs::current_path(ec).string()
+            : base.front() == '/' ? base : absolutePath(base);
         std::ofstream f(compFile, std::ios::binary);
         f << j.dump(1);
         if (!f) return fail("frame server: can't write " + compFile.string());
@@ -3561,8 +3560,9 @@ bool App::save(const std::string& path, std::string* err) {
     // Finish an in-flight autosave before writing: Save As may target that very file.
     if (autosaveThread_.joinable()) autosaveThread_.join();
     const std::string destination = absolutePath(path);
-    const std::vector<std::string> obsolete = {autosavePath(compPath), autosavePath(destination)};
-    if (!savefile::saveComp(destination, j.dump(2) + "\n", obsolete, err)) {
+    const savefile::RecoveryFile before{autosavePath(compPath), compPath};
+    const savefile::RecoveryFile after{autosavePath(destination), destination};
+    if (!savefile::saveComp(destination, j.dump(2) + "\n", before, after, err)) {
         if (err && err->empty()) *err = "cannot write " + path;
         return false;
     }
@@ -3587,12 +3587,14 @@ std::string App::autosavePath(const std::string& forComp) const {
     std::snprintf(hex, sizeof hex, "%012llx", (unsigned long long)(h & 0xffffffffffffull));
     std::string pattern=preferences.value("autosave_filename",std::string("${settings}/autosave/${project}-${hash}.weld"));
     if(pattern.empty())pattern="${settings}/autosave/${project}-${hash}.weld";
-    if(forComp.empty() && pattern=="${settings}/autosave/${project}-${hash}.weld")return (dir/"untitled.weld").string();
+    if (forComp.empty() && pattern == "${settings}/autosave/${project}-${hash}.weld") pattern = "untitled.weld";
     auto replace=[&](const std::string& token,const std::string& value){size_t at=0;while((at=pattern.find(token,at))!=std::string::npos){pattern.replace(at,token.size(),value);at+=value.size();}};
     replace("${settings}",dir.parent_path().string());replace("${cache}",cacheRoot());replace("${project}",forComp.empty()?"untitled":fs::path(forComp).stem().string());replace("${hash}",hex);
     const fs::path path(pattern);const fs::path resolved=path.is_absolute()?path:dir/path;
-    if(!forComp.empty() && recentKey(resolved.lexically_normal().string())==recentKey(fs::path(forComp).lexically_normal().string()))return (dir/(fs::path(forComp).stem().string()+"-"+hex+".weld")).string();
-    return resolved.string();
+    const auto legacyFallback = dir / (fs::path(forComp).stem().string() + "-" + hex + ".weld");
+    const auto fallback = savefile::samePath(resolved.string(), legacyFallback.string())
+        ? dir / (std::string("recovery-") + hex + ".weld") : legacyFallback;
+    return savefile::recoveryPath(resolved.string(), fallback.string(), forComp);
 }
 
 void App::tickAutosave(bool userBusy) {
@@ -3606,22 +3608,26 @@ void App::tickAutosave(bool userBusy) {
     // Serialise here (the UI thread owns the comp; this is quick), write on a thread (the disk may not be).
     json j = comp->toJson();
     j["autosave_of"] = compPath;
-    std::string text = j.dump(1) + "\n", path = autosavePath(compPath);
+    const std::string path = autosavePath(compPath);
+    if (path.empty()) {
+        message("Autosave skipped: both recovery filenames are occupied");
+        return;
+    }
+    std::string text = j.dump(1) + "\n";
     if (autosaveThread_.joinable()) autosaveThread_.join();
     autosaveBusy_ = true;
-    autosaveThread_ = std::thread([this, text = std::move(text), path] {
+    autosaveThread_ = std::thread([this, text = std::move(text), path, owner = compPath] {
         std::error_code ec;
         fs::create_directories(fs::path(path).parent_path(), ec);
         std::string err;
-        if (!writeFileAtomic(path, text, &err)) crash::crumb("autosave failed: " + err);
+        if (!savefile::writeRecovery({path, owner}, text, &err)) crash::crumb("autosave failed: " + err);
         autosaveBusy_ = false;
     });
 }
 
 void App::discardAutosave() {
     if (autosaveThread_.joinable()) autosaveThread_.join();
-    std::error_code ec;
-    fs::remove(autosavePath(compPath), ec);
+    savefile::removeRecovery({autosavePath(compPath), compPath});
     if (recovery.original == compPath) recovery = {};
 }
 
@@ -3629,7 +3635,7 @@ void App::checkAutosave() {
     recovery = {};
     const std::string a = autosavePath(compPath);
     std::error_code ec;
-    if (!fs::exists(a, ec)) return;
+    if (!savefile::ownedRecovery({a, compPath})) return;
     const auto ta = fs::last_write_time(a, ec);
     if (ec) return;
     if (!compPath.empty()) {
@@ -3652,6 +3658,10 @@ bool App::recoverAutosave(std::string* err) {
     try {
         std::ifstream f(r.autosave);
         json j = json::parse(f);
+        if (!savefile::matchesOwner(j, r.original)) {
+            if (err) *err = "this file is no longer an autosave of the open comp";
+            return false;
+        }
         // relative paths are relative to the script's folder, not the autosave's
         const fs::path base = r.original.empty() ? fs::current_path() : fs::path(r.original).parent_path();
         loaded = Comp::fromJson(j, base);
@@ -3858,12 +3868,23 @@ json App::nkToNodes(const std::string& nkText, std::string* err) {
 
 void App::openPanel(const std::string& name) {
     if (floatNewPanels && name != kProjectPanel) {  // the bin is locked: a window of its own (#105)
+        panelsToDock.erase(name);
+        panelsToExpand.erase(name);
+        closePanel(name);
         if (std::find(panelsToFloat.begin(), panelsToFloat.end(), name) == panelsToFloat.end()) panelsToFloat.push_back(name);
         panelsFloating.insert(name);  // (shown, for the viewer tools, from now)
         panelFocus = name;
         return;
     }
-    if(!preferences.value("reopen_new_panel",true) && std::find(panels.begin(),panels.end(),name)!=panels.end()){panelsToExpand.insert(name);panelFocus=name;return;}
+    if (panelsFloating.erase(name)) {
+        panelsToDock.insert(name);
+        std::erase(panelsToFloat, name);
+    }
+    if (!preferences.value("reopen_new_panel", true) && std::find(panels.begin(), panels.end(), name) != panels.end()) {
+        panelsToExpand.insert(name);
+        panelFocus = name;
+        return;
+    }
     panelsToExpand.insert(name);
     closePanel(name);
     panels.push_front(name);

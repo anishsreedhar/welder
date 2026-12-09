@@ -1,6 +1,6 @@
 # Project Settings
 
-Open **Edit > Project Settings**, or press **S** over the Node Graph. The panel uses the reference's six tabs, compact right-aligned labels, numeric rulers, format menu, view table, color graph and lower resize handle. Project changes are undoable and saved with the composition. The application remains **0.2.6 / PFX Build 001**.
+Open **Edit > Project Settings**, or press **S** over the Node Graph. The panel keeps the reference's six tabs and adds an Audio tab for the integrated comp soundtrack, with compact right-aligned labels, numeric rulers, format menu, view table, color graph and lower resize handle. Project changes are undoable and saved with the composition. The application remains **0.2.6 / PFX Build 001**.
 
 ## Root
 
@@ -42,7 +42,7 @@ Live Groups, a separate proxy format and size-dependent Read proxy selection are
 
 ## Validation
 
-Regression coverage includes composition round trips, old-project defaults, connection locking, view filename tokens, malformed optional values, supported native transforms, actual PNG/TIFF/EXR Read pixels, explicit Read overrides and the bundled font fallback. All six tabs are captured from the rebuilt Windows editor with isolated settings. Validation passed: **45,435 renderer checks, zero failures**, **92 Preferences checks**, all six Project Settings captures, real User/Font/Views edits and saves, Save while typing, the existing Preferences visual suite, and editor smoke tests. OCIO validation additionally compares real Viewer GPU pixels with CPU transforms for the built-in ACES/native modes and every config in the supplied four-config library, exercising the referenced LUT files.
+Regression coverage includes composition round trips, old-project defaults, connection locking, view filename tokens, malformed optional values, supported native transforms, actual PNG/TIFF/EXR Read pixels, explicit Read overrides and the bundled font fallback. All six tabs are captured from the rebuilt Windows editor with isolated settings. Validation passed: **45,705 renderer checks, zero failures**, **101 Preferences checks**, all six Project Settings captures, real User/Font/Views edits and saves, Save while typing, the existing Preferences visual suite, and editor smoke tests. OCIO validation additionally compares real Viewer GPU pixels with CPU transforms for the built-in ACES/native modes and every config in the supplied four-config library, exercising the referenced LUT files.
 
 
 ## Building OpenColorIO on Windows
@@ -68,3 +68,8 @@ Selecting a config preserves valid color-space selections and resolves unavailab
 ![Supplied config menu](screenshots/project-settings/ocio-config-menu.png)
 
 The startup untitled project applies loaded Project Defaults too. This is checked using an isolated copy of Preferences with ACES 1.2 selected; opening a saved comp or recovering an autosave retains the comp's own settings.
+
+
+## Audio
+
+The Audio tab selects the comp soundtrack, its start frame and gain, and mute. The track is played with the Viewer and shown as a timeline waveform. Movie Writes use the comp track unless the Write node specifies its own audio. Audio settings are saved with a selected track.

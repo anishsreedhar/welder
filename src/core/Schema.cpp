@@ -231,7 +231,7 @@ std::vector<NodeDef> build() {
                  {Ch("channels", "channels", "all"), File("file", "file"), File("proxy","proxy"),
                   Width(C("frame_mode","frame","expression",{"expression","start at","offset"}),90),
                   Same(S("frame","",""),true),Width(C("views","views","main",{"main"}),300),
-                  Width(C("file_type", "file type", "exr", {"exr", "dpx", "tiff", "png", "jpeg", "targa", "bmp", "hdr", "mov", "mxf", "mkv", "avi", "mp4"}), 90),
+                  Width(C("file_type", "file type", "exr", {"exr", "dpx", "cin", "tiff", "png", "jpeg", "targa", "bmp", "hdr", "mov", "mxf", "mkv", "avi", "mp4"}), 90),
                   Width(CS("colorspace", "Output Transform", "default", {"default", "working"}), 200),
                   Same(B("raw", "raw data", false)), B("premultiplied","premultiplied",false),
                   B("create_directories","create directories",true),Field(I("render_order","render order",1,-100000,100000),72),
@@ -246,7 +246,7 @@ std::vector<NodeDef> build() {
                   B("dpx_fill","fill",true),B("dpx_big_endian","big endian",true),
                   Width(C("dpx_transfer","transfer","auto",{"auto","user defined","printing density","linear","logarithmic","unspecified video","SMPTE 274M","ITU-R 709","ITU-R 601"}),165),
                   F("fps","FPS",24,0,120),Width(C("ycbcr_matrix","YCbCr Matrix","auto",{"auto","rec601","rec709","rec2020"}),75),
-                  File("audio_file","Audio File"),F("audio_offset","Audio Offset",0,-10000,10000),
+                  File("audio_file","Audio File"),B("comp_audio","Comp Audio",true),F("audio_offset","Audio Offset",0,-10000,10000),
                   Width(C("audio_units","Units","seconds",{"seconds","frames"}),75),
                   Width(C("data_range","Data Range","video",{"video","full"}),100),B("fast_start","Fast Start",true),B("write_timecode","Write Timecode",true),
                   S("before_render","Before Render",""),S("before_frame","Before Each Frame",""),S("after_frame","After Each Frame",""),S("after_render","After Render",""),S("render_progress","Render Progress",""),
@@ -2172,7 +2172,62 @@ std::vector<NodeDef> build() {
         k.insert(k.end(), extra.begin(), extra.end());
         return k;
     };
+    d.push_back({"Relight", "3D",
+                 withMask({S("normal", "normals layer", "N"), S("position", "position layer", "P"),
+                  S("albedo", "albedo layer", ""),
+                  C("output", "output", "add", {"add", "multiply albedo", "light only"}),
+                  XYZ("camera", "camera position", json::array({0, 0, 5}), -1000, 1000),
+                  F("ambient", "ambient", 0, 0, 1), B("flip_normals", "flip normals", false),
+                  Div("Light 1"), B("light1", "on", true),
+                  When(C("light1_type", "type", "point", {"point", "directional"}), "light1=true"),
+                  When(XYZ("light1_position", "position", json::array({0, 2, 2}), -100, 100), "light1_type=point"),
+                  When(XYZ("light1_direction", "direction", json::array({0, -1, -1}), -1, 1), "light1_type=directional"),
+                  When(Col("light1_color", "colour", 1), "light1=true"),
+                  When(F("light1_intensity", "intensity", 4, 0, 50), "light1=true"),
+                  When(C("light1_falloff", "falloff", "quadratic", {"none", "linear", "quadratic"}), "light1_type=point"),
+                  When(F("light1_specular", "specular", 0.5, 0, 4), "light1=true"),
+                  When(F("light1_shininess", "shininess", 32, 1, 512), "light1=true"),
+                  Div("Light 2"), B("light2", "on", false),
+                  When(C("light2_type", "type", "point", {"point", "directional"}), "light2=true"),
+                  When(XYZ("light2_position", "position", json::array({-2, 1, 2}), -100, 100), "light2_type=point"),
+                  When(XYZ("light2_direction", "direction", json::array({0, -1, -1}), -1, 1), "light2_type=directional"),
+                  When(Col("light2_color", "colour", 1), "light2=true"),
+                  When(F("light2_intensity", "intensity", 2, 0, 50), "light2=true"),
+                  When(C("light2_falloff", "falloff", "quadratic", {"none", "linear", "quadratic"}), "light2_type=point"),
+                  When(F("light2_specular", "specular", 0.5, 0, 4), "light2=true"),
+                  When(F("light2_shininess", "shininess", 32, 1, 512), "light2=true"),
+                  Div("Light 3"), B("light3", "on", false),
+                  When(C("light3_type", "type", "point", {"point", "directional"}), "light3=true"),
+                  When(XYZ("light3_position", "position", json::array({2, 1, -1}), -100, 100), "light3_type=point"),
+                  When(XYZ("light3_direction", "direction", json::array({0, -1, -1}), -1, 1), "light3_type=directional"),
+                  When(Col("light3_color", "colour", 1), "light3=true"),
+                  When(F("light3_intensity", "intensity", 2, 0, 50), "light3=true"),
+                  When(C("light3_falloff", "falloff", "quadratic", {"none", "linear", "quadratic"}), "light3_type=point"),
+                  When(F("light3_specular", "specular", 0.5, 0, 4), "light3=true"),
+                  When(F("light3_shininess", "shininess", 32, 1, 512), "light3=true")}),
+                 "Lights a CG render again from its normals (N) and position (P) passes: up to three point or "
+                 "directional lights, diffuse and specular, seen from the camera position. 'add' adds the light to "
+                 "the image, 'multiply albedo' relights an albedo pass (empty: the image's rgb), 'light only' gives "
+                 "the light alone to grade and merge."});
     d.push_back({"Axis", "3D", xform({}), "A transform to parent cameras, geometry and other axes to (their axis input)."});
+    d.push_back({"Light", "3D",
+                 xform({Div("Light"), C("light_type", "type", "point", {"point", "spot", "directional", "area"}),
+                        Col("color", "colour", 1),
+                        F("intensity", "intensity", 1, 0, 100,
+                          "A white surface facing the light renders to this (a directional light), or to this over the distance "
+                          "squared (point, spot and area lights)"),
+                        F("exposure", "exposure", 0, -10, 10, "stops: the intensity x 2^exposure"),
+                        When(F("cone_angle", "cone angle", 30, 1, 180, "the cone's full angle, degrees"), "light_type=spot"),
+                        When(F("penumbra", "penumbra", 0.15, 0, 1, "the soft edge, as a fraction of the cone"), "light_type=spot"),
+                        When(XY("size", "size", json::array({1, 1}), 0, 100), "light_type=area"),
+                        When(C("shape", "shape", "rectangle", {"rectangle", "disk"}), "light_type=area"),
+                        When(F("radius", "radius", 0.05, 0, 10, "the bulb's size: larger gives softer shadows"), "light_type=point|spot"),
+                        When(F("angle", "angle", 0.5, 0, 90, "the sun's size in the sky, degrees: larger gives softer shadows"),
+                             "light_type=directional"),
+                        B("cast_shadows", "cast shadows", true)}),
+                 "A light for BlenderRender and WriteGeo: point, spot, directional (a sun) or area. It points down its -Z, as a "
+                 "camera looks; plug it into a Scene with the geometry. Intensity 1 lights a white surface facing it to 1 "
+                 "(at 1 unit away, for point, spot and area lights)."});
     d.push_back({"Card", "3D", xform({Div("Card"), I("rows", "rows", 4, 1, 64), I("columns", "columns", 4, 1, 64),
                                       B("image_aspect", "image aspect", true)}),
                  "A flat card, 1 unit wide, textured with its img input."});
@@ -2185,7 +2240,13 @@ std::vector<NodeDef> build() {
                                           I("rows", "rows", 1, 1, 64), I("columns", "columns", 30, 3, 256),
                                           B("close_top", "close top", false), B("close_bottom", "close bottom", false)}),
                  "A cylinder along Y."});
-    d.push_back({"ReadGeo", "3D", xform({Div("File"), File("file", "file")}), "Reads an OBJ model (with its UVs), textured with its img input."});
+    d.push_back({"ReadGeo", "3D",
+                 xform({Div("File"), File("file", "file"), InfoRow("readgeo", ""),
+                        Btn("readgeo_import", "Cameras and lights", "Camera and Light nodes for the cameras and lights in the file, animated"),
+                        Same(Btn("readgeo_reload", "Reload", "Read the file again"))}),
+                 "Reads a model, textured with its img input: OBJ (with its UVs), and through your Blender Alembic (.abc), USD "
+                 "(.usd / .usda / .usdc / .usdz), FBX and glTF (.glb / .gltf), animated as in the file. All its meshes become one; "
+                 "the file's cameras and lights can be made into Camera and Light nodes."});
     {
         auto k = xform({});
         k.insert(k.begin(),
@@ -2230,7 +2291,19 @@ std::vector<NodeDef> build() {
                      "and remesh here. UVs are kept through every edit."});
     }
     d.push_back({"TransformGeo", "3D", xform({}), "Moves the geometry coming into it."});
-    d.push_back({"Scene", "3D", {}, "Gathers geometry, cameras and axes for ScanlineRender and the 3D view."});
+    d.push_back({"Scene", "3D", {}, "Gathers geometry, cameras, lights and axes for ScanlineRender, BlenderRender, WriteGeo and the 3D view."});
+    d.push_back({"WriteGeo", "3D",
+                 {File("file", "file"), File("blender", "blender executable"),
+                  Div("Include"), B("geometry", "geometry", true), Same(B("cameras", "cameras", true)), Same(B("lights", "lights", true)),
+                  Same(B("axes", "axes (as empties)", true)),
+                  Tip(B("textures", "textures", true),
+                      "Each object's texture as an EXR beside the file, in its material (USD, .blend and FBX; Alembic has no materials)"),
+                  Tip(I("frame_offset", "frame offset", 0, -100000, 100000), "Added to Welder's frame numbers in the file"),
+                  Btn("write_render", "Export", "Export the scene over the project range (or the frames the render asks for)"),
+                  InfoRow("writegeo", "")},
+                 "Exports the 3D scene on its scn input - geometry with its UVs and textures, cameras, lights and axes, animated "
+                 "over the frames rendered - as Alembic (.abc), USD (.usd / .usda / .usdc / .usdz), a .blend or FBX, through your "
+                 "Blender. A camera on the cam input goes in too (a solved CameraTracker, say). Renders like a Write."});
     d.push_back({"Project3D", "3D", {B("crop", "crop", true)},
                  "A material: projects its img through its cam input onto the geometry it feeds (camera projection)."});
     d.push_back({"ScanlineRender", "3D",
@@ -2681,6 +2754,19 @@ std::vector<NodeDef> build() {
                          F("haperture", "film back (mm)", 24.576, 1, 50)}),
                  "MapAnything: cameras, depth and a point cloud from the frames in one pass, no training "
                  "(a generalizable model). Use it as a camera, or to start GaussianSplat / NeRF."});
+    d.push_back({"LearnFix", "AI",
+                 frames({Tip(S("training_frames", "training frames", ""),
+                             "The frames you fixed by hand in the fixed input, e.g. 1001,1040,1090 or 1001-1005. A handful of "
+                             "different-looking frames teaches more than many similar ones"),
+                         Tip(I("steps", "training steps", 1500, 100, 50000), "More steps learn finer detail and take longer"),
+                         Tip(C("size", "model size", "medium", {"small", "medium", "large"}), "Bigger learns harder fixes, slower"),
+                         Tip(I("crop", "crop size", 128, 32, 512), "The size of the pieces it learns from: bigger for fixes that need more surroundings"),
+                         I("batch", "batch", 8, 1, 64), F("lr", "learning rate", 0.001, 0.00001, 0.01), I("seed", "seed", 1, 0, 100000),
+                         Tip(I("tile", "apply tile size", 512, 128, 2048), "Apply works in tiles of this size: smaller uses less GPU memory"),
+                         C("view", "show", "result", {"result", "training check", "source"})}),
+                 "Learns a fix from a few frames you did by hand (src -> fixed: paint, a removal, a grade) and applies it to every "
+                 "frame. List the fixed frames, press Train, check them ('training check'), then Apply. The mask input limits "
+                 "where it learns and applies the fix."});
     d.push_back({"NeRF", "AI",
                  frames({C("init", "cameras from", "camera input", {"camera input", "MapAnything"}),
                          I("iterations", "iterations", 10000, 500, 100000), I("batch_rays", "rays per step", 4096, 256, 65536),
@@ -2693,7 +2779,13 @@ std::vector<NodeDef> build() {
                  "(or the refined camera)."});
     // ---------------------------------------------------------------- Other
     d.push_back({"Dot", "Other", {}, ""});
-    d.push_back({"Group", "Other", {},
+    d.push_back({"Group", "Other",
+                 {Div("Reference"),
+                  File("ref_file", "reference file"),
+                  Width(S("ref_version", "version", "latest"), 70),
+                  Same(Btn("ref_reload", "Reload", "Load this version of the reference file again")),
+                  Btn("ref_publish", "Publish New Version", "Save the group's contents as the next version of the reference file"),
+                  Same(Btn("ref_local", "Make Local", "Keep the contents and stop following the reference file"))},
                  "A group of nodes (Ctrl+G groups the selection, Ctrl+Enter opens it). Its own knobs, added below, "
                  "are read inside with expressions such as parent.size."});
     d.push_back({"Input", "Other", {I("number", "input number", 0, 0, 9)}, "Inside a group: the group's input."});

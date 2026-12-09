@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -210,7 +211,62 @@ Raster readDpx(const std::string& path) {
     return r;
 }
 
-void writeDpx(const std::string& path, const Raster& src, int bits, double fps, bool bigEndian, bool fill, int transfer) {
+// High-frame-rate SMPTE labels store pairs of frames plus a field mark.
+std::string timecodeFromBcd(uint32_t bcd, double fps) {
+    if (bcd == 0xffffffffu) return "";
+    auto two = [&](int shift, unsigned mask) {
+        const int units = (bcd >> shift) & 15;
+        return units > 9 ? 100 : int((bcd >> (shift + 4)) & mask) * 10 + units;
+    };
+    const int hh = two(24, 3), mm = two(16, 7), ss = two(8, 7);
+    int ff = two(0, 3);
+    if (hh > 23 || mm > 59 || ss > 59 || ff > 29) return "";
+    const int rate = (int)std::lround(fps);
+    if (rate == 50 || rate == 60) ff = 2 * ff + ((bcd >> (rate == 50 ? 31 : 15)) & 1);
+    char b[24];
+    std::snprintf(b, sizeof b, "%02d:%02d:%02d%c%02d", hh, mm, ss, (bcd & 0x40) ? ';' : ':', ff);
+    return b;
+}
+
+uint32_t timecodeToBcd(const std::string& tc, double fps) {
+    int hh, mm, ss, ff;
+    char sep, extra;
+    if (std::sscanf(tc.c_str(), "%d:%d:%d%c%d%c", &hh, &mm, &ss, &sep, &ff, &extra) != 5 ||
+        (sep != ':' && sep != ';') || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59 || ff < 0) return 0xffffffffu;
+    uint32_t flags = sep == ';' ? 0x40u : 0u;
+    const int rate = (int)std::lround(fps);
+    if (rate == 50 || rate == 60) {
+        if (ff >= rate) return 0xffffffffu;
+        flags |= uint32_t(ff & 1) << (rate == 50 ? 31 : 15);
+        ff /= 2;
+    }
+    if (ff > 29) return 0xffffffffu;
+    auto bcd = [](int v) { return uint32_t((v / 10) << 4 | (v % 10)); };
+    return flags | bcd(hh) << 24 | bcd(mm) << 16 | bcd(ss) << 8 | bcd(ff);
+}
+
+FileTimecode dpxTimecode(const std::string& path) {
+    FileTimecode t;
+    std::ifstream f(u8(path), std::ios::binary);
+    unsigned char h[2048];
+    if (!f.read((char*)h, sizeof h)) return t;
+    Bytes b{h, sizeof h, true};
+    if (std::memcmp(h, "XPDS", 4) == 0) b.be = false;
+    else if (std::memcmp(h, "SDPX", 4) != 0) return t;
+    auto rate = [&](size_t o) {
+        const uint32_t v = b.u32(o);
+        float r;
+        std::memcpy(&r, &v, 4);
+        return v != 0xffffffffu && std::isfinite(r) && r > 0 && r < 1000 ? (double)r : 0.0;
+    };
+    t.fps = rate(1940);              // TV header frame rate
+    if (t.fps <= 0) t.fps = rate(1724);  // film header frame rate
+    t.timecode = timecodeFromBcd(b.u32(1920), t.fps);
+    return t;
+}
+
+void writeDpx(const std::string& path, const Raster& src, int bits, double fps, bool bigEndian, bool fill, int transfer,
+              const std::string& timecode) {
     if (bits != 8 && bits != 10 && bits != 12 && bits != 16) throw RenderError("DPX bit depth must be 8, 10, 12 or 16");
     const int W = src.w, H = src.h;
     const int n = src.n >= 4 ? 4 : src.n == 2 ? 3 : src.n;  // grey+alpha -> RGB; grey stays luma
@@ -258,6 +314,10 @@ void writeDpx(const std::string& path, const Raster& src, int bits, double fps, 
         o.putf(1724, (float)fps);  // film header frame rate
         o.putf(1940, (float)fps);  // TV header frame rate
     }
+    if (const uint32_t tc = timecodeToBcd(timecode, fps); tc != 0xffffffffu) {
+        o.put32(1920, tc);  // TV header SMPTE timecode
+        o.put32(1924, 0);   // user bits
+    }
 
     const size_t comps = (size_t)W * n;
     std::vector<uint16_t> line(comps);
@@ -283,6 +343,166 @@ void writeDpx(const std::string& path, const Raster& src, int bits, double fps, 
         }
     }
     o.put32(16, (uint32_t)o.d.size());
+    writeFile(path, o.d);
+}
+
+// ==================================================================== Cineon
+
+// Layout (offsets in bytes): file information 0..191, image information 192..679 (8 channel
+// descriptors of 28 bytes from 196), data format 680..711, origination 712..1023, film 1024..2047.
+Raster readCineon(const std::string& path) {
+    auto file = readFile(path);
+    Bytes b{file.data(), file.size(), true};
+    if (file.size() < 1024) throw RenderError("not a Cineon file: " + path);
+    const unsigned char be[4] = {0x80, 0x2a, 0x5f, 0xd7}, le[4] = {0xd7, 0x5f, 0x2a, 0x80};
+    if (std::memcmp(file.data(), be, 4) == 0) b.be = true;
+    else if (std::memcmp(file.data(), le, 4) == 0) b.be = false;
+    else throw RenderError("not a Cineon file: " + path);
+    const size_t dataOff = b.u32(4);
+    const uint8_t orient = b.u8(192), nch = b.u8(193);
+    if (nch != 1 && nch != 3) throw RenderError("unsupported Cineon channel count " + std::to_string(nch) + " (only 1 or 3): " + path);
+    const size_t C0 = 196;  // first channel descriptor
+    const int bits = b.u8(C0 + 2);
+    const int W = (int)b.u32(C0 + 4), H = (int)b.u32(C0 + 8);
+    for (int c = 1; c < nch; ++c)
+        if (b.u8(C0 + 28 * c + 2) != bits || (int)b.u32(C0 + 28 * c + 4) != W || (int)b.u32(C0 + 28 * c + 8) != H)
+            throw RenderError("Cineon channels of different sizes or depths are not supported: " + path);
+    if (W <= 0 || H <= 0 || W > 65536 || H > 65536) throw RenderError("bad Cineon size in " + path);
+    if (bits != 8 && bits != 10 && bits != 12 && bits != 16)
+        throw RenderError("unsupported Cineon bit depth " + std::to_string(bits) + ": " + path);
+    const uint8_t interleave = b.u8(680), packing = b.u8(681);
+    if (interleave != 0) throw RenderError("only pixel-interleaved Cineon files are supported: " + path);
+    const uint32_t eolPad = b.u32(684);
+    const uint32_t linePad = eolPad == 0xffffffffu ? 0 : eolPad;
+
+    Raster r;
+    r.w = W; r.h = H; r.n = nch; r.bits = bits; r.isFloat = false;
+    r.px.resize((size_t)W * H * nch);
+    const size_t comps = (size_t)W * nch;
+    const float mx = (float)((1u << bits) - 1);
+    std::vector<float> line(comps);
+    size_t off = dataOff;
+    // packing: 0 = tight bitstream; 1..4 = byte / word aligned, left justified; 5..7 = same, in
+    // 32-bit words (5: left justified - the usual 10-bit file - 6: right justified)
+    const bool filled32 = packing >= 5 && bits == 10;
+    for (int y = 0; y < H; ++y) {
+        if (bits == 8) {
+            b.need(off, comps);
+            for (size_t i = 0; i < comps; ++i) line[i] = file[off + i] / mx;
+            off += comps;
+            if (packing >= 5) off = (off + 3) / 4 * 4;
+        } else if (filled32) {
+            const size_t words = (comps + 2) / 3;
+            const int base = packing == 6 ? 0 : 2;  // right / left justified in the word
+            for (size_t wi = 0; wi < words; ++wi) {
+                const uint32_t w = b.u32(off + 4 * wi);
+                for (int k = 0; k < 3; ++k) {
+                    const size_t i = wi * 3 + k;
+                    if (i >= comps) break;
+                    line[i] = ((w >> (base + 20 - 10 * k)) & 0x3ff) / mx;
+                }
+            }
+            off += words * 4;
+        } else if (packing == 0 && bits != 16) {  // tightly packed bitstream in 32-bit words
+            const size_t words = (comps * bits + 31) / 32;
+            uint64_t acc = 0;
+            int have = 0;
+            size_t wi = 0;
+            for (size_t i = 0; i < comps; ++i) {
+                while (have < bits) { acc = acc << 32 | b.u32(off + 4 * wi++); have += 32; }
+                line[i] = (float)((acc >> (have - bits)) & ((1u << bits) - 1)) / mx;
+                have -= bits;
+            }
+            off += words * 4;
+        } else {  // one sample per 16-bit word, left justified for 10 / 12-bit
+            b.need(off, comps * 2);
+            for (size_t i = 0; i < comps; ++i) {
+                uint16_t v = b.u16(off + 2 * i);
+                if (bits < 16) v = (uint16_t)(v >> (16 - bits));
+                line[i] = v / mx;
+            }
+            off += comps * 2;
+            if (packing >= 5) off = (off + 3) / 4 * 4;
+        }
+        off += linePad;
+        // orientation 0: left to right, top to bottom; 1: right to left; 2: bottom to top; 3: both
+        const int ry = orient == 2 || orient == 3 ? H - 1 - y : y;
+        for (int x = 0; x < W; ++x) {
+            const int sx = orient == 1 || orient == 3 ? W - 1 - x : x;
+            float* d = r.at(sx, ry);
+            const float* s = &line[(size_t)x * nch];
+            for (int c = 0; c < nch; ++c) d[c] = s[c];
+        }
+    }
+    return r;
+}
+
+void writeCineon(const std::string& path, const Raster& src, int bits) {
+    if (bits != 8 && bits != 10 && bits != 16) throw RenderError("Cineon bit depth must be 8, 10 or 16");
+    const int W = src.w, H = src.h;
+    const int n = src.n >= 3 ? 3 : 1;  // no alpha in Cineon: RGB(A) -> RGB, grey(+alpha) -> grey
+    Out o;
+    o.be = true;
+    const uint32_t dataOff = 2048;
+    o.d.assign(dataOff, 0);
+    const unsigned char magic[4] = {0x80, 0x2a, 0x5f, 0xd7};
+    std::memcpy(&o.d[0], magic, 4);
+    o.put32(4, dataOff);
+    o.put32(8, 1024);   // generic header
+    o.put32(12, 1024);  // industry header
+    o.put32(16, 0);     // user data
+    o.str(24, "V4.5", 8);
+    o.str(32, fs::path(u8(path)).filename().string(), 100);
+    o.d[192] = 0;  // left to right, top to bottom
+    o.d[193] = (unsigned char)n;
+    std::fill(o.d.begin() + 196 + 28 * n, o.d.begin() + 196 + 28 * 8, 0xff);  // unused channels: undefined
+    for (int c = 0; c < n; ++c) {
+        const size_t C = 196 + 28 * (size_t)c;
+        o.d[C] = 0;                                   // universal metric
+        o.d[C + 1] = (unsigned char)(n == 1 ? 0 : c + 1);  // 0 grey, 1 red, 2 green, 3 blue
+        o.d[C + 2] = (unsigned char)bits;
+        o.put32(C + 4, (uint32_t)W);
+        o.put32(C + 8, (uint32_t)H);
+        o.putf(C + 12, 0.0f);                          // min / max code value
+        o.putf(C + 16, 0.0f);                          // min / max density
+        o.putf(C + 20, (float)((1u << bits) - 1));
+        o.putf(C + 24, 2.048f);
+    }
+    std::fill(o.d.begin() + 420, o.d.begin() + 452, 0xff);  // white point / primaries: undefined
+    o.str(452, "Welder", 200);
+    o.d[680] = 0;                     // pixel interleaved
+    o.d[681] = 5;                     // filled to 32-bit words, left justified
+    o.d[682] = 0;                     // unsigned
+    o.d[683] = 0;                     // positive image
+    o.put32(684, 0);                  // no line padding
+    o.put32(688, 0);                  // no channel padding
+    o.put32(712, 0);                  // x / y offset
+    o.put32(716, 0);
+    std::fill(o.d.begin() + 972, o.d.begin() + 984, 0xff);  // pitch / gamma: undefined
+
+    auto sample = [&](int x, int y, int c) -> float {
+        const float* p = src.at(x, y);
+        return n == 1 ? p[0] : p[c];
+    };
+    const size_t comps = (size_t)W * n;
+    std::vector<uint16_t> line(comps);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x)
+            for (int c = 0; c < n; ++c) line[(size_t)x * n + c] = quant(sample(x, y, c), bits);
+        if (bits == 8) {
+            for (auto v : line) o.u8((uint8_t)v);
+        } else if (bits == 10) {
+            for (size_t i = 0; i < comps; i += 3) {
+                uint32_t w = 0;
+                for (int k = 0; k < 3 && i + k < comps; ++k) w |= (uint32_t)line[i + k] << (22 - 10 * k);
+                o.u32(w);
+            }
+        } else {
+            for (auto v : line) o.u16(v);
+        }
+        while (o.d.size() % 4) o.u8(0);
+    }
+    o.put32(20, (uint32_t)o.d.size());
     writeFile(path, o.d);
 }
 
