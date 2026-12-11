@@ -4,18 +4,64 @@ An open-source, node-based compositor in the classic node-based style: 32-bit fl
 pull-based tiled rendering, OpenFX plugins, and a translator that imports .nk scripts.
 
 <details>
-<summary><strong>Blur node development update — same 0.2.6 / PFX Build 001</strong></summary>
+<summary><strong>PFX studio build — Welder 0.3.2 / PFX Build 003</strong></summary>
 
-The Blur panel now exposes compact channel, filter, mask and animation menus,
-with linked or separate X/Y size, smoother numeric scrolling, automatic Roto
-alpha-mask activation, and a searchable picker for installed Windows fonts and styles.
-Curve expressions preserve their original values and keyframes, with live previews
-and Apply/OK controls. The existing `Welder.bat` launcher and version numbers remain in use.
+This fork is upstream Welder 0.3.2 plus the studio changes below. Launch it with `Welder.bat`;
+`Build Welder.bat` builds and packages it into `dist\Welder`. Help > Check for Updates and
+Report a Bug use this build's own repository (`WELDER_GITHUB_REPO`).
 
-- [Detailed update explanation](docs/updates/blur-node-update.txt)
-- [Blur control guide](docs/BLUR-CONTROLS.txt)
-- Examples: [Blur controls](examples/blur_controls.weld) and [working curve expression](examples/blur_curve_expression.weld)
-- [Full-resolution update image](docs/updates/blur-node-update.png) · [Smaller sharing image](docs/updates/blur-node-update-small.png)
+**Nodes**
+
+- **Relight**: lights a CG render again from its normals and position passes (up to three
+  point / directional lights, diffuse and specular), with mask and mix.
+- **LearnFix** (ML): learns a fix from a few hand-done frames and applies it across the shot.
+- **Referenced groups**: a Group can follow a shared, versioned `.sgizmo` file (Reload,
+  Publish New Version, Make Local), in the editor, on the command line and on the farm.
+- **Cryptomatte**: viewer-only preview of ID colours and picked mattes; custom layers scoped
+  to each source header.
+- **ReadGeo / WriteGeo**: Alembic (Ogawa) read / write and FBX import are built in. USD read / write
+  (OpenUSD), glTF / GLB import and static FBX export (Assimp) are native in the studio Windows
+  build. Textured or lit USD, animated FBX and .blend files go through Blender, which also
+  exchanges lights and cameras.
+
+**Panels and workspace**
+
+- Nuke-style node graph, viewer and grading controls: colour wheels, Merge connectors,
+  ColorCorrect Ranges, signed centred sliders, numeric wheel / scroll editing.
+- Compact Blur, Keyer, Merge, Grade, ColorCorrect, Transform and Write panels: channel menus,
+  format-specific Write controls (EXR, DPX, H.264 ...), a compact timeline.
+- Blur: linked or separate X/Y size, automatic Roto alpha-mask, curve expressions with live
+  preview and Apply / OK, and a picker for installed Windows fonts.
+- Reference-style **Preferences** (Shift+S, 28 pages) and sharper native text rendering.
+- Curve editor, dope sheet, pane menus, Backdrop styling from floating Properties.
+
+**Pipeline and I/O**
+
+- Timecode read from DPX, EXR and movie headers, written to DPX, shown in the viewer;
+  drop-frame timecode kept through movie, DPX and EXR writes.
+- Comp audio: a sound track in Project Settings, drawn in the timeline, played with the
+  viewer and muxed into movie Writes.
+- Native Cineon (.cin) read / write; DPX / Cineon Writes work in ACES comps.
+- Optional OpenImageIO reader; packaged OCIO SDKs and custom show configurations.
+- `welder stress` (heavy-comp memory and repeatability test) and `tools/nk_compare.py`
+  (Welder vs .nk render comparison).
+
+**Scripting**
+
+- Custom Python menus, a refined Script Editor and better .nk expression compatibility.
+- Write Python callbacks need permission for each render.
+- Recovery and Save As protect artist comps; project-relative render paths are mapped.
+
+**This update**
+
+- Write panel no longer draws its knobs twice (fixes the Dear ImGui "conflicting ID" warning).
+- Version moved from 0.2.6 to 0.3.2, keeping PFX Build 003.
+
+More: [Preferences](docs/preferences.md) · [Workspace and animation](docs/WORKSPACE_AND_ANIMATION.md) ·
+[Write controls and timeline](docs/write-controls-and-timeline.md) · [Keyer](docs/KEYER.md) ·
+[ColorCorrect](docs/COLORCORRECT.md) · [Cryptomatte viewer](docs/cryptomatte-viewer.md) ·
+[Blur controls](docs/BLUR-CONTROLS.txt) · [Blur update](docs/updates/blur-node-update.txt) ·
+[.nk comparison](docs/NK_COMPARE.md) · [Python menus](docs/PYTHON.md)
 
 ![Blur node update: controls, masks, expressions, numeric editing and installed fonts](docs/updates/blur-node-update-small.png)
 
@@ -52,14 +98,14 @@ updates per second.
 
 ## Download (public beta)
 
-**Welder 0.2.6** is the current public test build. Get it from the
+**Welder 0.3.2** is the current public test build. Get it from the
 [Releases page](https://github.com/weldereffects/welder/releases).
 
 | Platform | Download | Needs |
 |---|---|---|
-| Windows 10 / 11, x64 | `welder-0.2.6-win64.zip` (includes .nk import and the RIFE node) | an OpenGL 3.3 GPU; Vulkan for GPU nodes and RIFE |
-| Linux x86_64 | `welder-0.2.6-linux-x86_64.tar.gz` (includes the RIFE node) | glibc 2.28 or newer (Rocky / Alma / RHEL 8 and 9, Ubuntu 20.04, Debian 11 or later), X11 or XWayland |
-| macOS 11 or later | `welder-0.2.6-macos-arm64.zip` (Apple silicon) or `welder-0.2.6-macos-x86_64.zip` (Intel) | not signed yet: right-click Welder.app, **Open**, the first time |
+| Windows 10 / 11, x64 | `welder-0.3.2-win64.zip` (includes .nk import and the RIFE node) | an OpenGL 3.3 GPU; Vulkan for GPU nodes and RIFE |
+| Linux x86_64 | `welder-0.3.2-linux-x86_64.tar.gz` (includes the RIFE node) | glibc 2.28 or newer (Rocky / Alma / RHEL 8 and 9, Ubuntu 20.04, Debian 11 or later), X11 or XWayland |
+| macOS 11 or later | `welder-0.3.2-macos-arm64.zip` (Apple silicon) or `welder-0.3.2-macos-x86_64.zip` (Intel) | not signed yet: right-click Welder.app, **Open**, the first time |
 
 **Windows:** before unzipping, right-click the zip, Properties, tick **Unblock**, OK. The build
 isn't code-signed yet, so Windows may still say "Windows protected your PC": click **More info**,
@@ -73,6 +119,12 @@ shows **Update available** at the top right of the menu bar; **Help › Check fo
 Unzip the new version anywhere: settings and the ML setup aren't kept in the Welder folder, so it
 picks them up (models you put in the old folder's `models\` by hand: move them across). Turn the
 check off in **Edit › Preferences › Updates**, or with `WELDER_NO_UPDATE_CHECK=1` on offline machines.
+
+**Dev mode:** to try a fix before it's released, **Edit › Preferences › Dev mode** installs the CI build
+of a pull request, of `main` or of a commit (Windows and Linux) into your Welder folder. It needs a
+GitHub token that can read Actions builds (a fine-grained token with **Actions: Read-only** on
+`weldereffects/welder`, or a classic token with the `repo` scope; one with no scopes is refused), checks the download against GitHub's SHA-256,
+swaps in only the files that differ and keeps the originals; **Revert** puts them back.
 
 It's a beta: save often (it autosaves every 30 seconds and offers to recover after a crash) and
 don't put it on a delivery you can't redo.
@@ -96,7 +148,7 @@ Bug...** in Welder opens it). Say what you did, what happened and what you expec
 | Pixels | 32-bit float, premultiplied, arbitrary channels and layers (`R,G,B,A`, `depth.Z`, `diffuse.R`, ...). Coordinates: origin bottom-left, y up. |
 | Colour | OpenColorIO 2.5 with the ACES studio config built in (or any config file): a project working space (ACEScg for new comps), Read / Write colour spaces, the viewer's display and view (ACES 2.0 by default) on the GPU, OCIOColorSpace / Display / LookTransform / FileTransform (LUTs) / CDLTransform, Log2Lin; the classic colour settings import. |
 | I/O | EXR through the official OpenEXR 3.4 library: every compression (zip, zips, piz, rle, pxr24, b44, b44a, dwaa, dwab, htj2k), scanline and tiled, multi-part files (extra parts become layers), deep files (flattened front to back on reading, depth.Z the nearest sample), any number of layers, data windows outside the format; half or float output. DPX (8/10/12/16-bit, packed or filled, either byte order) and TIFF (8/16-bit, 16/32-bit float; strips or tiles; none / LZW / Deflate / PackBits; predictors) read and write natively. PNG (8/16-bit), JPG, TGA, BMP, HDR. Movies through FFmpeg: read ProRes, DNxHD/HR, H.264, HEVC, MJPEG, MPEG-2/4, VP9, FFV1 and more from MOV / MP4 / MKV / AVI / MXF / TS with frame-accurate seeking; write ProRes (proxy to 4444 XQ, with alpha), DNxHR, MJPEG, MPEG-4, FFV1 and PNG, and H.264 / H.265 (8-bit, or H.265 Main 10) to MP4 / MOV / MKV through the GPU's own encoder: NVIDIA NVENC, AMD AMF, Windows Media Foundation (Intel and Windows' built-in encoder) or Vulkan Video. Image sequences with `####` or `%04d`. |
-| Nodes | Read, Write, Constant, CheckerBoard, Radial, Ramp, Noise (19 procedural types, from perlin, ridged and gas to cells, crackle, dots and plasma: fractal, domain-warped, animated, seamlessly loopable) · Roto, RotoPaint (Bezier / B-spline / ellipse / rectangle, shape and per-point feather, shape keys, transforms, layers with parent transforms and corner-pin matrices (from .nk apps too), points exported as Tracker tracks, lifetimes, motion blur, paint / eraser / clone / reveal / blur strokes, drawn in the viewer) · ScreenKeyer (Keylight-style), Cryptomatte (pick objects in the viewer, names from EXR manifests), IBKColour, IBKGimme, ChromaKeyer, Keyer, HueKeyer, Difference, Despill · Merge (25 operations, mask, mix, multiple A inputs), Copy, Switch, Dissolve · Grade, ColorCorrect, Saturation, Multiply, Add, Gamma, Invert, Clamp, Premult, Unpremult, GradientMap (gradient editor with presets, colour cycling), HueShift, OCIO nodes, Log2Lin · Transform, Position, Reformat, Crop, CornerPin2D, LensDistortion (undistort / redistort / ST maps), STMap, IDistort, Displace, Twirl, Kaleidoscope, Polar, Mirror, ChromaticAberration, Tracker (point tracks, match-move / stabilise, exports), ReferenceLink (reference-linked trackers / corner pins: each copy with its own reference frame, hubs to swap the tracking for a whole tree; imported from the .nk linked-expression setups), PlanarTracker (Mocha-style homography tracking) · 3D: Axis, Card, Cube, Sphere, Cylinder, ReadGeo (OBJ; Alembic, USD, FBX and glTF through Blender, animated), WriteGeo (exports the 3D scene as Alembic, USD, FBX or a .blend through Blender), Light, TransformGeo, Scene, Project3D, ScanlineRender (with shutter motion blur and motion-vector output), and a 3D Viewer with Maya-style controls · Camera, Card3D, CameraTracker (automatic 3D camera tracking and solving, lens distortion solved with the camera, exports to .nk apps / Blender) · BlenderRender (renders with your Blender, Cycles or EEVEE, through the Welder camera with Welder geometry as objects, shadow catchers or holdouts, and Welder lights; passes come back as channels) · ReadSplat, SplatRender (Gaussian splats) · Blur, Sharpen, Dilate, Glow, ExpoGlow (exponential glow with core / falloff recolour, after Glow_Exponential), Welder (plate light-wrap), ZDefocus and Defocus (depth-layered lens blur with disc / bladed / image bokeh), VectorBlur (motion blur from vectors) · Shuffle, Remove · OFlow (optical-flow retiming), RIFE (neural frame interpolation), FrameHold, TimeOffset, TimeEcho, Dot, NoOp · Precomp (a backdrop that caches what's on it to an image sequence, like Houdini's File Cache: rendered once into a local and / or network folder and copied to the other; the editor reads the local copy, renders the network one; Clear goes live; any backdrop converts) · OFX |
+| Nodes | Read, Write, Constant, CheckerBoard, Radial, Ramp, Noise (19 procedural types, from perlin, ridged and gas to cells, crackle, dots and plasma: fractal, domain-warped, animated, seamlessly loopable) · Roto, RotoPaint (Bezier / B-spline / ellipse / rectangle, shape and per-point feather, shape keys, transforms, layers with parent transforms and corner-pin matrices (from .nk apps too), points exported as Tracker tracks, lifetimes, motion blur, paint / eraser / clone / reveal / blur strokes, drawn in the viewer) · ScreenKeyer (Keylight-style), Cryptomatte (pick objects in the viewer, names from EXR manifests), IBKColour, IBKGimme, ChromaKeyer, Keyer, HueKeyer, Difference, Despill · Merge (25 operations, mask, mix, multiple A inputs), Copy, Switch, Dissolve · Grade, ColorCorrect, Saturation, Multiply, Add, Gamma, Invert, Clamp, Premult, Unpremult, GradientMap (gradient editor with presets, colour cycling), HueShift, OCIO nodes, Log2Lin · Transform, Position, Reformat, Crop, CornerPin2D, LensDistortion (undistort / redistort / ST maps), STMap, IDistort, Displace, Twirl, Kaleidoscope, Polar, Mirror, ChromaticAberration, Tracker (point tracks, match-move / stabilise, exports), ReferenceLink (reference-linked trackers / corner pins: each copy with its own reference frame, hubs to swap the tracking for a whole tree; imported from the .nk linked-expression setups), PlanarTracker (Mocha-style homography tracking) · 3D: Axis, Card, Cube, Sphere, Cylinder, ReadGeo (OBJ, Alembic, USD, FBX and glTF), WriteGeo (Alembic, USD, FBX and .blend), Light, TransformGeo, Scene, Project3D, ScanlineRender (with shutter motion blur and motion-vector output), and a 3D Viewer with Maya-style controls · Camera, Card3D, CameraTracker (automatic 3D camera tracking and solving, lens distortion solved with the camera, exports to .nk apps / Blender) · BlenderRender (renders with your Blender, Cycles or EEVEE, through the Welder camera with Welder geometry as objects, shadow catchers or holdouts, and Welder lights; passes come back as channels) · ReadSplat, SplatRender (Gaussian splats) · Blur, Sharpen, Dilate, Glow, ExpoGlow (exponential glow with core / falloff recolour, after Glow_Exponential), Welder (plate light-wrap), ZDefocus and Defocus (depth-layered lens blur with disc / bladed / image bokeh), VectorBlur (motion blur from vectors) · Shuffle, Remove · OFlow (optical-flow retiming), RIFE (neural frame interpolation), FrameHold, TimeOffset, TimeEcho, Dot, NoOp · Precomp (a backdrop that caches what's on it to an image sequence, like Houdini's File Cache: rendered once into a local and / or network folder and copied to the other; the editor reads the local copy, renders the network one; Clear goes live; any backdrop converts) · OFX |
 | AI | Nodes that run on the GPU through the ML worker (NVIDIA runs them all; on AMD Radeon and Intel Arc the AI masking nodes, TrackMask and CorridorKey, run on the GPU too) (a Python process Welder starts): AlphaGen (LTX Alpha Gen mattes, no green screen), CorridorKey (Corridor Digital's AI green / blue screen keyer, downloaded on first use under its own licence), LTX (LTX-2.5 IC-LoRAs: upscaler, water, colorize, deblur, decompression, day-to-night, union / motion control, inpaint, relight), GaussianSplat (splat training with joint camera refinement), Reconstruct (MapAnything: cameras, depth, points in one pass), NeRF (with BARF-style camera optimisation). Models download from the node's panel. See [docs/ML.md](docs/ML.md). |
 | Animation | Keyframes on any numeric parameter, with per-key interpolation (linear / smooth / constant / user tangents). |
 | OpenFX | OFX 1.4 host: plugin discovery (`OFX_PLUGIN_PATH`, standard dirs), filter / general / generator contexts, parameters (animated), regions of definition / interest, identity, temporal clip access, thread-safety levels, multithread / memory / message suites. Tested against the OpenFX sample plugins. |
@@ -119,6 +171,10 @@ ctest --test-dir build      # engine, OFX (if test plugins are built) and import
 
 Linux is the development platform. macOS should build as is.
 
+Native Ogawa Alembic exchange uses the vendored library and is enabled by default. Enable `STRATA_OPENUSD` (OpenUSD) and `STRATA_ASSIMP` (Assimp) at CMake configuration time for the additional formats. Make the SDK package configurations visible to CMake, and include the runtime DLLs and OpenUSD plugin resources when distributing a shared Windows build. FBX mesh import uses the vendored ufbx library.
+
+Native paths cover animated Alembic triangle meshes and cameras, USD polygon meshes and perspective cameras, static FBX mesh export and supported FBX mesh import, and static glTF/GLB mesh import. Features outside those paths use a separately installed Blender if available. They include USD export with image textures or lights and complex FBX export. Blender also runs the BlenderRender node and writes .blend files.
+
 Optional libraries, each built static by a script and switched on with a CMake option:
 
 | Library | Script | Option | Without it |
@@ -128,9 +184,7 @@ Optional libraries, each built static by a script and switched on with a CMake o
 | ncnn | `tools/build_ncnn.sh` | `-DSTRATA_NCNN_DIR=<out>` | no RIFE node |
 | OpenImageIO 3.1 (off by default; needs the OCIO build) | `tools/build_oiio.sh <src> <out> [--windows] <ocio-out>` | `-DSTRATA_OIIO_DIR=<out>` | Read opens only Welder's own formats |
 
-BlenderRender, WriteGeo and ReadGeo's Alembic / USD / FBX / glTF need no library: they run the
-Blender you have installed (4.2 or later to render, 4.1 or later to export and read), found
-automatically or set on the node or with `STRATA_BLENDER`.
+BlenderRender and geometry operations that need the Blender bridge use a separate Blender installation. For legacy HDF5 Alembic archives, the bridge uses an HDF5-enabled `abcconvert` to prepare an Ogawa copy for Blender. The Windows build can stage the helper via `STRATA_ABCCONVERT`; the bridge also looks on the system path. Welder discovers Blender locally or uses the node setting or `STRATA_BLENDER`. On Windows, point the user environment variable at the full path to `blender.exe` and restart Welder.
 
 ### Windows builds (cross-compiled from Linux)
 

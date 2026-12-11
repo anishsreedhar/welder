@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(welder VERSION 0.2.6 LANGUAGES C CXX)
+project(welder VERSION 0.3.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -62,6 +62,17 @@ target_include_directories(strata_thirdparty SYSTEM INTERFACE
   third_party/stb
   third_party/openfx/include)
 
+# ---------------------------------------------------------------- Alembic (vendored, Ogawa only)
+# Writes .abc scenes (Scene3D / VanishingCamera export). Imath comes from the OpenEXR build.
+file(GLOB_RECURSE ALEMBIC_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/third_party/alembic/lib/Alembic/*.cpp)
+add_library(strata_alembic STATIC ${ALEMBIC_SOURCES})
+target_include_directories(strata_alembic SYSTEM PUBLIC third_party/alembic/lib)
+target_link_libraries(strata_alembic PUBLIC strata_openexr)
+set_target_properties(strata_alembic PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(NOT MSVC)
+  target_compile_options(strata_alembic PRIVATE -w)
+endif()
+
 # ---------------------------------------------------------------- core library
 add_library(strata_core STATIC
   src/core/Engine.cpp
@@ -75,6 +86,7 @@ add_library(strata_core STATIC
   src/core/NkExport.cpp
   src/core/Comp.cpp
   src/core/Reference.cpp
+  src/core/Audio.cpp
   src/core/NetPath.cpp
   src/io/ExrIO.cpp
   src/io/ImageIO.cpp
@@ -91,6 +103,8 @@ add_library(strata_core STATIC
   src/core/Studio.cpp
   src/core/Brand.cpp
   src/core/Update.cpp
+  src/core/DevMode.cpp
+  src/core/Sha256.cpp
   src/nodes/BlenderNode.cpp
   src/nodes/NoiseLib.cpp
   src/nodes/DetailMask.cpp
@@ -117,6 +131,7 @@ add_library(strata_core STATIC
   src/nodes/ToolkitNodes.cpp
   src/nodes/ViewerNode.cpp
   src/nodes/ColorExtraNodes.cpp
+  src/nodes/ChannelKeyNodes.cpp
   src/nodes/FilterExtraNodes.cpp
   src/nodes/TimeExtraNodes.cpp
   src/nodes/DrawExtraNodes.cpp
@@ -141,12 +156,14 @@ add_library(strata_core STATIC
   src/nodes/Scene3D.cpp
   src/nodes/SceneImport.cpp
   src/nodes/GeoExchange.cpp
+  src/nodes/GeoImportFbx.cpp
   src/nodes/VanishCam.cpp
   third_party/ufbx/ufbx.c
   src/nodes/Scanline.cpp
   src/nodes/CamTrack.cpp
   src/nodes/CamSolve.cpp
   src/nodes/CamExport.cpp
+  src/nodes/AbcExport.cpp
   src/nodes/CameraTrackerNode.cpp
   src/nodes/Retime.cpp
   src/nodes/Rife.cpp
@@ -172,9 +189,9 @@ add_library(strata_core STATIC
   src/nodes/UtilityNodes.cpp
   src/ofx/OfxHost.cpp)
 target_include_directories(strata_core PUBLIC src)
-target_link_libraries(strata_core PUBLIC strata_thirdparty strata_openexr Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(strata_core PUBLIC strata_thirdparty strata_openexr strata_alembic Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
-  target_link_libraries(strata_core PUBLIC shell32 dbghelp mpr ws2_32)
+  target_link_libraries(strata_core PUBLIC shell32 dbghelp mpr ws2_32 crypt32)
 endif()
 # a pre-release label ("beta.1"): shown in the app and in the packages' names; empty for a release.
 # (Each update raises the patch number instead: 0.1.1, 0.1.2 ... see docs/RELEASING.md.)
@@ -272,6 +289,40 @@ ${GPU_LIST}    };
 else()
   target_sources(strata_core PRIVATE src/gpu/GpuStub.cpp)
   message(STATUS "GPU compute: off (no glslangValidator)")
+endif()
+
+# Optional native geometry readers. The SDK's CMake package supplies its headers and library.
+option(STRATA_ASSIMP "Native glTF import via Assimp" OFF)
+if(STRATA_ASSIMP)
+  find_package(assimp CONFIG REQUIRED)
+  target_sources(strata_core PRIVATE src/nodes/GeoImportAssimp.cpp)
+  target_link_libraries(strata_core PRIVATE assimp::assimp)
+  target_compile_definitions(strata_core PRIVATE STRATA_HAVE_ASSIMP=1)
+endif()
+
+option(STRATA_ALEMBIC "Native Alembic geometry exchange" ON)
+if(STRATA_ALEMBIC)
+  target_sources(strata_core PRIVATE src/nodes/GeoImportAlembic.cpp)
+  set_property(SOURCE src/nodes/GeoExchange.cpp APPEND PROPERTY COMPILE_DEFINITIONS STRATA_HAVE_ALEMBIC=1)
+  if(MSVC)
+    find_program(STRATA_ABCCONVERT abcconvert HINTS "${Alembic_DIR}/../../tools/alembic")
+    if(STRATA_ABCCONVERT)
+      get_filename_component(_msvc_bin "${CMAKE_LINKER}" DIRECTORY)
+      add_custom_command(TARGET strata_core POST_BUILD
+        COMMAND ${CMAKE_COMMAND} "-DPROGRAM=${STRATA_ABCCONVERT}"
+          "-DDEST=$<TARGET_FILE_DIR:strata_core>/alembic-tools" "-DDUMPBIN=${_msvc_bin}/dumpbin.exe"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stage_ocio_windows.cmake"
+        VERBATIM)
+    endif()
+  endif()
+endif()
+
+option(STRATA_OPENUSD "Native USD import" OFF)
+if(STRATA_OPENUSD)
+  find_package(pxr CONFIG REQUIRED)
+  target_sources(strata_core PRIVATE src/nodes/GeoImportUsd.cpp)
+  target_link_libraries(strata_core PRIVATE usdGeom usdLux)
+  set_property(SOURCE src/nodes/GeoExchange.cpp APPEND PROPERTY COMPILE_DEFINITIONS STRATA_HAVE_OPENUSD=1)
 endif()
 
 # ---------------------------------------------------------------- OpenColorIO (colour management)
@@ -462,7 +513,8 @@ if(STRATA_NCNN_DIR)
       set(OpenMP_gomp_LIBRARY "${_gomp}" CACHE FILEPATH "" FORCE)
     endif()
   endif()
-  find_package(ncnn CONFIG REQUIRED PATHS ${STRATA_NCNN_DIR}/lib/cmake/ncnn NO_DEFAULT_PATH)
+  # tools/build_ncnn.sh installs the package to lib/cmake/ncnn; vcpkg installs it to share/ncnn
+  find_package(ncnn CONFIG REQUIRED PATHS ${STRATA_NCNN_DIR}/lib/cmake/ncnn ${STRATA_NCNN_DIR}/share/ncnn NO_DEFAULT_PATH)
   target_link_libraries(strata_core PUBLIC ncnn)
   target_compile_definitions(strata_core PUBLIC STRATA_HAVE_NCNN=1)
   message(STATUS "RIFE: using ncnn from ${STRATA_NCNN_DIR}")
@@ -496,6 +548,9 @@ add_test(NAME blur COMMAND welder_blur_tests)
 add_executable(welder_tests tests/engine_tests.cpp)
 target_include_directories(welder_tests PRIVATE tests)
 target_link_libraries(welder_tests PRIVATE strata_core)
+if(MSVC)
+  target_compile_options(welder_tests PRIVATE /bigobj)
+endif()
 add_dependencies(welder_tests welder)  # frame-server path-mapping regression uses the real CLI worker
 add_test(NAME engine COMMAND welder_tests)
 add_executable(welder_exr_tests tests/exr_tests.cpp)
@@ -599,6 +654,7 @@ if(STRATA_BUILD_UI)
   set(WELDER_EMBEDDED ${splash_src} ${background_src} ${icon_src})
   add_executable(welder_ui WIN32
     src/ui/main.cpp
+    src/ui/ViewerScopes.cpp
     src/ui/SmokeTest.cpp
     src/ui/Tablet.cpp
     src/ui/App.cpp
@@ -614,10 +670,12 @@ if(STRATA_BUILD_UI)
     src/ui/ScriptEditor.cpp
     src/ui/Timeline.cpp
     src/ui/AudioPlayer.cpp
+    src/ui/AudioTracks.cpp
     src/ui/PanelKit.cpp
     src/ui/FileBrowser.cpp
     src/ui/ProjectPanel.cpp
     src/ui/Hotkeys.cpp
+    src/ui/Keymap.cpp
     src/ui/ShufflePanel.cpp
     src/ui/RotoTool.cpp
     src/ui/TrackerTool.cpp
@@ -647,14 +705,9 @@ if(STRATA_BUILD_UI)
     target_link_libraries(welder_font_render_tests PRIVATE dwrite)
   endif()
   add_test(NAME font_render COMMAND welder_font_render_tests)
-  # miniaudio: the editor's audio playback (third_party/miniaudio; its backends load at run time)
-  add_library(strata_miniaudio STATIC third_party/miniaudio/miniaudio.c)
-  target_include_directories(strata_miniaudio PUBLIC third_party/miniaudio)
-  if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(strata_miniaudio PUBLIC ${CMAKE_DL_LIBS} Threads::Threads m)
-  endif()
-  target_link_libraries(welder_ui PRIVATE strata_core strata_imgui strata_miniaudio)
+  # Audio.cpp supplies miniaudio for both timeline tracks and the FFmpeg sound track.
+  target_include_directories(welder_ui PRIVATE third_party/miniaudio)
+  target_link_libraries(welder_ui PRIVATE strata_core strata_imgui)
   if(MSVC)
     # The Windows GUI target uses a standard main(argc, argv).
     target_link_options(welder_ui PRIVATE /ENTRY:mainCRTStartup)

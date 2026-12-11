@@ -1,6 +1,6 @@
 # Preferences
 
-Open **Edit > Preferences** or press **Shift+S**. Welder 0.2.6 / PFX Build 001 retains its existing application and launcher names.
+Open **Edit > Preferences** or press **Shift+S**. Welder 0.3.2 / PFX Build 003 retains its existing application and launcher names.
 
 The dialog follows the supplied reference layout: a compact category tree, square value fields, ruler sliders, X checkboxes, inset color swatches, section rules, a light title bar, and fixed bottom actions. The 28 distinct pages cover General, project defaults, performance, behaviors, and panels. Smaller windows scroll the content within the dialog.
 
@@ -10,7 +10,7 @@ The dialog follows the supplied reference layout: a compact category tree, squar
 - **Cancel**, Escape, and the close button discard the draft.
 - **Restore Defaults** resets the draft; it only changes saved settings after OK.
 - Font and color changes apply in the editor; UI scaling and startup settings apply on the next launch.
-- Existing settings such as cache location, Python, MCP, update checks, network paths, and graph interaction remain available. Opening Preferences does not change them.
+- Existing settings such as cache location, Python, MCP, update checks, path substitutions, and graph interaction remain available. Opening Preferences does not change them.
 
 ## Connected controls
 
