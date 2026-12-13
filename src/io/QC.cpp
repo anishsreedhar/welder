@@ -395,8 +395,12 @@ json Report::toJson() const {
         if (i.allFrames) ij["frame"] = "all";
         else ij["frame"] = i.frame;
         if (i.x >= 0) ij["x"] = i.x, ij["y"] = i.y;
+        if (!i.fix.empty()) ij["fix"] = i.fix, ij["fixable"] = i.fixable;
+        if (!i.after.empty()) ij["after_repair"] = i.after;
         j["issues"].push_back(ij);
     }
+    if (!repairComp.empty()) j["repair_comp"] = repairComp, j["repaired"] = repairedPattern;
+    if (after) j["after_repair"] = after->toJson();
     j["frames"] = json::array();
     for (auto& f : frames) {
         json fj = {{"frame", f.frame}, {"source", f.source}, {"ok", f.ok}};
@@ -472,7 +476,7 @@ std::string Report::toHtml() const {
         if (f.ok) { first = &f; break; }
     h << "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Welder QC: " << htmlEscape(source)
       << "</title><style>"
-         "body{font:15px/1.5 system-ui,sans-serif;margin:32px auto;max-width:900px;padding:0 16px;color:#1d1d1d;background:#fff}"
+         "body{font:15px/1.5 system-ui,sans-serif;margin:32px auto;max-width:1100px;padding:0 16px;color:#1d1d1d;background:#fff}"
          "h1{font-size:22px;font-weight:600;margin:0 0 4px}.src{color:#666;word-break:break-all;margin:0 0 20px}"
          ".badge{display:inline-block;padding:2px 12px;border-radius:6px;font-weight:600;margin-right:8px}"
          ".pass{background:#e3f4ea;color:#14532d}.fail{background:#fde8e8;color:#7f1d1d}"
@@ -482,7 +486,8 @@ std::string Report::toHtml() const {
          ".axis{stroke:#bbb;stroke-width:1}.line{fill:none;stroke:#2563eb;stroke-width:1.5}.bad{fill:#dc2626}"
          ".lab{font-size:11px;fill:#666}table{border-collapse:collapse;width:100%;font-size:14px}"
          "th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #eee;vertical-align:top}th{color:#666;font-weight:600}"
-         ".error{color:#b91c1c;font-weight:600}.warning{color:#a16207;font-weight:600}"
+         ".error{color:#b91c1c;font-weight:600}.fixed{color:#15803d;font-weight:600}.remaining{color:#b91c1c;font-weight:600}.manual{color:#a16207}code{font-size:13px}"
+         ".warning{color:#a16207;font-weight:600}"
          "@media(prefers-color-scheme:dark){body{background:#161616;color:#e8e8e8}.src,.stats div span,th,.lab{color:#aaa;fill:#aaa}"
          "td,th{border-color:#2a2a2a}.pass{background:#12351f;color:#bbf7d0}.fail{background:#3f1515;color:#fecaca}}"
          "</style></head><body>";
@@ -497,13 +502,48 @@ std::string Report::toHtml() const {
     h << svgChart(*this, "Mean brightness (linear luma)", &FrameStats::meanLuma, {"flicker", "black", "duplicate"});
     h << svgChart(*this, "Sharpness (high-frequency energy)", &FrameStats::sharpness, {"soft"});
     h << svgChart(*this, "Noise / grain (estimated sigma)", &FrameStats::noise, {"noise"});
+    const bool planned = !repairComp.empty();
+    if (after) {
+        int fixed = 0, remaining = 0;
+        for (auto& i : issues) (i.after == "fixed" ? fixed : remaining)++;
+        int added = 0;
+        for (auto& a : after->issues) {
+            bool known = false;
+            for (auto& i : issues)
+                if (i.check == a.check && i.allFrames == a.allFrames && (a.allFrames || i.frame == a.frame)) known = true;
+            added += !known;
+        }
+        h << "<h2 style='font-size:18px;font-weight:600'>After repair</h2><p><span class='badge "
+          << (after->pass() ? "pass'>PASS" : "fail'>FAIL") << "</span>" << fixed << " of " << issues.size() << " issue(s) fixed, "
+          << remaining << " remaining, " << added << " new. Repaired frames: <code>" << htmlEscape(repairedPattern) << "</code></p>";
+        if (added) {
+            h << "<p>New after repair (check these frames):</p><ul>";
+            for (auto& a : after->issues) {
+                bool known = false;
+                for (auto& i : issues)
+                    if (i.check == a.check && i.allFrames == a.allFrames && (a.allFrames || i.frame == a.frame)) known = true;
+                if (!known) h << "<li>" << (a.allFrames ? std::string("all") : std::to_string(a.frame)) << ": " << htmlEscape(a.message) << "</li>";
+            }
+            h << "</ul>";
+        }
+    } else if (planned) {
+        h << "<p>Repair comp: <code>" << htmlEscape(repairComp) << "</code> (open it in Welder to check each repair, then render "
+             "<code>Write_repaired</code>).</p>";
+    }
     h << "<h2 style='font-size:18px;font-weight:600'>Issues</h2>";
     if (issues.empty()) h << "<p>No issues found.</p>";
     else {
-        h << "<table><thead><tr><th>Frame</th><th>Severity</th><th>Check</th><th>Detail</th></tr></thead><tbody>";
-        for (auto& i : issues)
+        h << "<table><thead><tr><th>Frame</th><th>Severity</th><th>Check</th><th>Detail</th>";
+        if (planned) h << "<th>Repair</th>";
+        if (after) h << "<th>After</th>";
+        h << "</tr></thead><tbody>";
+        for (auto& i : issues) {
             h << "<tr><td>" << (i.allFrames ? std::string("all") : std::to_string(i.frame)) << "</td><td class='" << i.severity
-              << "'>" << i.severity << "</td><td>" << htmlEscape(i.check) << "</td><td>" << htmlEscape(i.message) << "</td></tr>";
+              << "'>" << i.severity << "</td><td>" << htmlEscape(i.check) << "</td><td>" << htmlEscape(i.message) << "</td>";
+            if (planned) h << "<td" << (i.fixable ? "" : " class='manual'") << ">" << htmlEscape(i.fix) << "</td>";
+            if (after) h << "<td class='" << (i.after == "fixed" ? "fixed'>fixed" : "remaining'>remaining") << "</td>";
+            h << "</tr>";
+        }
         h << "</tbody></table>";
     }
     h << "<p class='src' style='margin-top:24px'>Coordinates are pixels from the bottom-left corner. Generated by welder qc.</p>";

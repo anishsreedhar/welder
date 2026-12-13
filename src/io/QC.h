@@ -1,4 +1,4 @@
-// Automated plate and render QC (`welder qc`, the QCCheck node).
+// Automated plate and render QC (`welder qc`, the QCCheck node; repairs: QCRepair.h).
 //
 // Each frame is measured on its own (bad values, black frames, clipped highlights, hot and dead
 // pixels, sharpness, noise, compression blocking), then the frames are compared with each other
@@ -7,6 +7,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -62,6 +63,9 @@ struct Issue {
     std::string severity;          // "error" | "warning"
     std::string message;
     int x = -1, y = -1;            // where, when it's a place
+    std::string fix;               // the repair --fix set up for it, or why it needs a person (io/QCRepair.h)
+    bool fixable = false;          // --fix repairs it
+    std::string after;             // after --render: "fixed" | "remaining"
 };
 
 struct Report {
@@ -70,6 +74,10 @@ struct Report {
     std::vector<Issue> issues;
     int errors = 0, warnings = 0;
     bool pass() const { return errors == 0; }
+    std::string repairComp;          // --fix: the repair comp written
+    std::string repairedPattern;     // --fix: where the repaired frames go
+    std::vector<long> rebuilt;       // --fix: frames rebuilt from their neighbours (regrained to match)
+    std::shared_ptr<Report> after;   // --render: the repaired frames, checked again
     json toJson() const;
     std::string toHtml() const;    // a self-contained page: summary, charts, issue list
 };

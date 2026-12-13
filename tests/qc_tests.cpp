@@ -5,11 +5,16 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <set>
 #include <functional>
 #include <limits>
 #include <string>
 
+#include "core/Comp.h"
+#include "core/Engine.h"
 #include "io/QC.h"
+#include "io/QCRepair.h"
 
 using namespace strata;
 
@@ -191,6 +196,49 @@ int main() {
         const std::string html = r.toHtml();
         CHECK(html.find("<svg") != std::string::npos);
         CHECK(html.find("PASS") != std::string::npos);
+    }
+
+    std::printf("Grain adds texture, not a brightness shift\n");
+    {
+        registerBuiltinNodes();
+        json j = {{"strata", 1}, {"format", {{"width", 256}, {"height", 144}}}, {"frame_range", {1, 1}},
+                  {"nodes", json::array({{{"name", "C"}, {"type", "Constant"}, {"params", {{"format", {256, 144}}, {"color", {0.5, 0.5, 0.5, 1}}}}},
+                                         {{"name", "G"}, {"type", "Grain"}, {"inputs", {"C"}},
+                                          {"params", {{"intensity", {0.1, 0.1, 0.1}}, {"size", {1.5, 1.5, 1.5}}}}}})}};
+        auto comp = Comp::fromJson(j, ".");
+        Engine e;
+        Node* g = comp->find("G");
+        ImagePtr img = e.renderRegion(g, 1, Box(0, 0, 256, 144));
+        double sum = 0, sq = 0;
+        const int gi = img->ch("G");
+        for (int y = 0; y < 144; ++y)
+            for (int x = 0; x < 256; ++x) { const double v = img->px(x, y)[gi]; sum += v, sq += v * v; }
+        const double n = 256.0 * 144, mean = sum / n, sd = std::sqrt(sq / n - mean * mean);
+        std::printf("    mean %.4f  sd %.4f\n", mean, sd);
+        CHECK(std::fabs(mean - 0.5) < 0.005);  // was 0.4: the grain averaged -1 x intensity
+        CHECK(sd > 0.02);
+    }
+
+    std::printf("repair plan\n");
+    {
+        auto make = [](long f) -> Image {
+            Image img = f == 1006 ? plate(1005) : f == 1004 ? plate(f, 0.02f, 1.12f) : plate(f);
+            img.px(100, 50)[0] = img.px(100, 50)[1] = img.px(100, 50)[2] = 8.0f;
+            if (f == 1008) img.px(10, 10)[1] = std::numeric_limits<float>::quiet_NaN();
+            return img;
+        };
+        qc::Report r = run(make, 1001, 1010, [](long f) { return f == 1007; });
+        qc::RepairOptions ro;
+        ro.platePattern = "/plates/shot.####.exr";
+        ro.dir = (std::filesystem::temp_directory_path() / "welder_qc_repair_test").string();
+        const json comp = qc::planRepair(r, ro);
+        std::set<std::string> types;
+        for (auto& n : comp["nodes"]) types.insert(n["type"].get<std::string>());
+        for (const char* t : {"Read", "NaNKiller", "Inpaint", "TimeWarp", "OFlow", "Grain", "Switch", "Deflicker", "Write"}) CHECK(types.count(t));
+        CHECK(r.rebuilt == std::vector<long>({1006, 1007}));
+        for (auto& i : r.issues) CHECK(i.fixable);
+        CHECK(r.repairedPattern.find("welder_qc_repair_test") != std::string::npos);
+        std::filesystem::remove_all(ro.dir);
     }
 
     std::printf("%d checks, %d failed\n", g_checks, g_failed);

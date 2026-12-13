@@ -53,6 +53,43 @@ Exit codes: 0 no errors (warnings allowed), 1 errors found, 2 bad arguments.
 
 Coordinates are pixels from the bottom-left corner, as everywhere in Welder.
 
+## Repairs (`--fix`, `--render`)
+
+```
+welder qc plate.####.exr --fix                     # write a repair comp to check in the editor
+welder qc plate.####.exr --render --html qc.html   # ...and render it, then check the repaired frames
+```
+
+`--fix` writes `qc_repair/repair.weld` beside the plate (`--fix-dir` to choose): a comp built from
+Welder's own nodes, each limited to the frames and pixels that need it, ending in a Write of the
+repaired sequence. It never writes over the original. Open it in Welder to check or adjust any
+repair before rendering. `--render` renders it and runs QC on the result; the report then shows
+each issue as fixed or remaining, and anything new the repairs introduced. The command exits 0
+when the repaired frames pass.
+
+| Issue | Repair |
+| --- | --- |
+| `nan`, `inf` (a few pixels) | NaNKiller makes them safe, Inpaint fills them from around them (NaNKiller's bad-pixel mask) |
+| `nan`, `inf` (over 1024 pixels: a failed tile) | the frame is rebuilt from its neighbours |
+| `missing`, `duplicate`, `soft`, a lone `black` frame | rebuilt by OFlow (`--rife`: RIFE) from the nearest good frames either side, then regrained |
+| `stuck_pixel`, `dead_pixel`, `hot_pixel`, `dark_pixel` | Inpaint through a mask sequence written to `qc_repair/masks/` (each pixel and the ring around it) |
+| `flicker` | Deflicker (global), its amount keyed to 1 on the flicker frames only |
+| `format` | Reformat to the shot's format |
+| `negative` | left (often valid scene-linear data); `--fix-negatives` replaces them with NaNKiller |
+| `blocking`, `clipped` | not repaired: the detail is gone, the report asks for a new plate or render |
+| `noise` (on its own), `channels` | not repaired: the report says what to check |
+
+Rebuilt frames lose grain (interpolation averages two frames' grain), so the repair comp has a
+`Regrain` node on them. `--fix` sets its intensity by measuring: it renders a rebuilt frame with no
+grain and with a test amount, and solves for the amount that matches the shot's noise level.
+
+`--no-fix flicker,hot_pixel` leaves those checks alone (`hot_pixel` covers every pixel repair,
+`nan` covers `inf`).
+
+Check the repaired frames by eye too: a rebuilt frame on fast or tangled motion can show
+interpolation artifacts that QC's measures don't see, and a gap of more than 3 frames is flagged in
+the plan.
+
 ## QCCheck node
 
 Put it after any node and view it. Problem pixels are painted; everything else passes through.

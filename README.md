@@ -40,7 +40,7 @@ python3 tools/nk2strata.py shot.nk             # .nk script -> shot.weld
 welder nk shot.weld -o shot.nk                # and back: a Welder comp as a .nk script
 welder python build.py --comp shot.weld       # run a Python script that drives Welder (docs/PYTHON.md)
 welder mcp                                    # MCP server for AI assistants: Claude drives the editor (docs/MCP.md)
-welder qc plate.####.exr --html qc.html       # plate / render QC: NaNs, flicker, repeated, soft frames... (docs/QC.md)
+welder qc plate.####.exr --render --html qc.html   # plate / render QC and repairs: NaNs, flicker, missing frames... (docs/QC.md)
 ```
 
 Welder was called Strata while it was being built: `.strata` comps still open (new ones

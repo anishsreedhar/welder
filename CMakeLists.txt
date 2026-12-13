@@ -84,6 +84,7 @@ add_library(strata_core STATIC
   src/io/OiioIO.cpp
   src/io/Compare.cpp
   src/io/QC.cpp
+  src/io/QCRepair.cpp
   src/core/Process.cpp
   src/core/LocalSocket.cpp
   src/core/ScriptApi.cpp
