@@ -241,6 +241,57 @@ int main() {
         std::filesystem::remove_all(ro.dir);
     }
 
+    std::printf("colour space, frame rate, range, timecode\n");
+    {
+        Format fmt;
+        fmt.width = W;
+        fmt.height = H;
+        const json acescg = {0.713, 0.293, 0.165, 0.830, 0.128, 0.044, 0.32168, 0.33767};
+        const json rec709 = {0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290};
+        std::vector<qc::FrameStats> frames;
+        for (long f = 1003; f <= 1012; ++f) {
+            qc::FrameStats st = qc::analyzeFrame(plate(f), fmt);
+            st.frame = f;
+            const long tcf = (f - 1001) + (f >= 1009 ? 3 : 0);  // a jump of 3 at 1009
+            char tc[32];
+            std::snprintf(tc, sizeof tc, "01:00:%02ld:%02ld", tcf / 24, tcf % 24);
+            json md = {{"exr/chromaticities", f == 1006 ? rec709 : acescg}, {"fps", f == 1007 ? 25.0 : 24.0}, {"timecode", tc}};
+            qc::applyMetadata(st, md);
+            frames.push_back(st);
+        }
+        CHECK(frames[0].colorspace == "ACEScg");
+        CHECK(frames[3].colorspace == "Rec.709");
+        qc::Options o;
+        o.expectColorspace = "ACEScg";
+        o.expectFps = 24;
+        o.expectFirst = 1001;
+        o.expectLast = 1012;
+        qc::Report r = qc::buildReport(frames, "meta", o);
+        printIssues(r);
+        CHECK(has(r, "colorspace", 1006));
+        CHECK(has(r, "fps", 1007));
+        CHECK(has(r, "timecode", 1009));
+        CHECK(!has(r, "timecode", 1008));
+        CHECK(has(r, "range"));
+        o.expectColorspace = "lin_ap1";  // another name for ACEScg
+        {
+            bool whole = false;
+            for (auto& i : qc::buildReport(frames, "meta", o).issues) whole = whole || (i.check == "colorspace" && i.allFrames);
+            CHECK(!whole);  // lin_ap1 is ACEScg: no whole-shot mismatch
+        }
+        o.expectColorspace = "Rec.2020";
+        bool whole = false;
+        for (auto& i : qc::buildReport(frames, "meta", o).issues) whole = whole || (i.check == "colorspace" && i.allFrames);
+        CHECK(whole);
+        // a tag instead of primaries, and the ACES container flag
+        qc::FrameStats t;
+        qc::applyMetadata(t, {{"exr/oiio:ColorSpace", "ACES - ACEScg"}});
+        CHECK(t.colorspace == "ACES - ACEScg");
+        qc::FrameStats a;
+        qc::applyMetadata(a, {{"exr/acesImageContainerFlag", 1}});
+        CHECK(a.colorspace == "ACES2065-1");
+    }
+
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

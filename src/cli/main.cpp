@@ -38,6 +38,7 @@
 #include "../io/ImageIO.h"
 #include "../io/QC.h"
 #include "../io/QCRepair.h"
+#include "../nodes/NodeUtils.h"
 #include "../ofx/OfxHost.h"
 
 using namespace strata;
@@ -63,6 +64,7 @@ void usage() {
                  "  welder qc     <plate.####.exr> [-f 1001-1100] [--html report.html] [--json report.json] [-q]\n"
                  "  welder qc     --comp <comp.weld> --node <Node> [-f 1001-1100] [...]   (plate / render QC: docs/QC.md)\n"
                  "                 [--flicker 3] [--soft 30] [--noise 40] [--blocking 1.35] [--clip 0.5] [--outlier 4] [--negatives-are-errors]\n"
+                 "                 [--colorspace ACEScg] [--fps 24] [--range 1001-1100]   (what the shot should be)\n"
                  "                 [--fix [--render] [--fix-dir dir] [--rife] [--no-fix flicker,hot_pixel,...] [--fix-negatives]]   (repair comp)\n"
                  "  welder types\n"
                  "  welder ofx-list [dir ...]   (also searches $OFX_PLUGIN_PATH)\n";
@@ -609,39 +611,14 @@ std::vector<long> findSequenceFrames(const std::string& pattern) {
     return found;
 }
 
-// Rebuilt frames lose grain (interpolating averages two frames' grain): set the repair comp's
-// Regrain intensity so their measured noise matches the rest of the shot. Grain adds variance, so
-// noise^2 = base^2 + (k * intensity)^2: measure at 0 and at a test intensity, solve, refine once.
+// The repair comp's Regrain intensity, measured (qc::calibrateRegrain), written into the comp file.
 void calibrateRegrain(const qc::Report& report, const qc::Options& o) {
     if (report.rebuilt.empty()) return;
-    std::vector<double> noise;
-    for (auto& f : report.frames)
-        if (f.ok && !std::binary_search(report.rebuilt.begin(), report.rebuilt.end(), f.frame)) noise.push_back(f.noise);
-    if (noise.empty()) return;
-    std::sort(noise.begin(), noise.end());
-    const double target = noise[noise.size() / 2];
     auto comp = load(report.repairComp);
     Node* g = comp->find("Regrain");
     if (!g) return;
     Engine e(engineOpts(Args{}));
-    const double f = (double)report.rebuilt.front();
-    auto measure = [&](double amount) {
-        g->params.data["intensity"] = json::array({amount, amount, amount});
-        g->paramsChanged();
-        e.clearMemo();
-        const Format fmt = g->format(e, f);
-        return qc::analyzeFrame(*e.renderRegion(g, f, fmt.box()), fmt, o).noise;
-    };
-    const double base = measure(0);
-    double amount = 0;
-    if (target > base * 1.02) {
-        auto solve = [&](double test, double measured) {
-            const double k = std::sqrt(std::max(measured * measured - base * base, 1e-12)) / test;
-            return std::clamp(std::sqrt(target * target - base * base) / k, 0.0, 1.0);
-        };
-        amount = solve(0.05, measure(0.05));
-        if (amount > 0) amount = solve(amount, measure(amount));
-    }
+    const double amount = qc::calibrateRegrain(e, g, report, o);
     json c;
     {
         std::ifstream in(report.repairComp);
@@ -651,7 +628,7 @@ void calibrateRegrain(const qc::Report& report, const qc::Options& o) {
         if (n["name"] == "Regrain") n["params"]["intensity"] = json::array({amount, amount, amount});
     std::ofstream out(report.repairComp);
     out << c.dump(2) << "\n";
-    std::printf("regrain: rebuilt frames' noise %.5f, the shot's %.5f -> grain intensity %.3f\n", base, target, amount);
+    std::printf("regrain: grain intensity %.3f to match the shot\n", amount);
 }
 
 // Plate / render QC: bad values, flicker, repeated, soft or noisy frames, stuck pixels, blocking...
@@ -679,6 +656,13 @@ int cmdQc(int argc, char** argv) {
         else if (s == "--clip") o.clipPercent = std::stod(next());
         else if (s == "--outlier") o.outlierRatio = std::stod(next());
         else if (s == "--negatives-are-errors") o.negativesAreErrors = true;
+        else if (s == "--colorspace") o.expectColorspace = next();
+        else if (s == "--fps") o.expectFps = std::stod(next());
+        else if (s == "--range") {
+            double a = 0, b = -1;
+            if (!parseRange(next(), a, b)) throw std::runtime_error("bad --range (1001-1100)");
+            o.expectFirst = std::lround(a), o.expectLast = std::lround(b);
+        }
         else if (s == "--fix") fix = true;
         else if (s == "--render") fix = render = true;
         else if (s == "--fix-dir") ro.dir = next();
@@ -707,7 +691,10 @@ int cmdQc(int argc, char** argv) {
         std::string err;
         if (!parseFrameList(frames, list, &err)) { std::cerr << "bad frame list: " << err << "\n"; return 2; }
     } else if (fromComp) {
-        for (double f = comp->firstFrame; f <= comp->lastFrame; f += 1.0) list.push_back(f);
+        // the node's own frames (a Read's range), else the project's
+        double a = comp->firstFrame, b = comp->lastFrame;
+        if (auto r = nodeFrameRange(node)) a = r->first, b = r->second;
+        for (double f = a; f <= b; f += 1.0) list.push_back(f);
     } else if (compare::framePath(pos[0], 1) == pos[0]) {
         list.push_back(0);  // a single image
     } else {
@@ -730,13 +717,17 @@ int cmdQc(int argc, char** argv) {
         auto t0 = std::chrono::steady_clock::now();
         try {
             if (useComp) {
+                const json md = node->metadata(f);
+                if (const std::string gone = qc::missingFile(md); !gone.empty()) throw std::runtime_error("missing file " + gone);
                 const Format fmt = node->format(*engine, f);
                 ImagePtr img = engine->renderRegion(node, f, fmt.box());
                 st = qc::analyzeFrame(*img, fmt, o);
+                qc::applyMetadata(st, md);
             } else {
                 if (!std::filesystem::exists(st.source)) throw std::runtime_error("missing file " + st.source);
                 const ExrFile file = readImage(st.source);
                 st = qc::analyzeFrame(*file.image, file.format, o);
+                qc::applyMetadata(st, qc::metadataOf(file.attributes));
             }
             st.frame = fr;
             st.source = useComp ? nodeName : compare::framePath(pattern, fr);

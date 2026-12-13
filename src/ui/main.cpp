@@ -1286,6 +1286,35 @@ int main(int argc, char** argv) {
                 for (auto& m : app.log) std::printf("CAMTRACK log: %s\n", m.c_str());
             }
         }
+        // STRATA_TEST_QC=<QCCheck node>[:repair]: press its panel's "Check shot" (and then "Repair"),
+        // wait for each job, print the results, then let the screenshot happen
+        bool qcTest = false;
+        if (const char* tq = std::getenv("STRATA_TEST_QC"); tq && *tq && !opt.screenshot.empty()) {
+            static int stage = 0, doneAt = -1, wait = 0;
+            const std::string spec = tq;
+            const std::string qn = spec.substr(0, spec.find(':'));
+            const bool doRepair = spec.find(":repair") != std::string::npos;
+            qcTest = doneAt < 0 || frameCount < doneAt + 40;
+            if (stage == 0 && frameCount == 10) {
+                qcTestStart(app, qn);
+                stage = 1;
+            } else if (stage == 1 && !qcTestBusy(app)) {
+                for (auto& l : qcTestSummary(qn)) std::printf("QC %s\n", l.c_str());
+                if (doRepair) {
+                    qcTestRepair(app, qn);
+                    stage = 2;
+                    wait = frameCount;
+                } else {
+                    stage = 3;
+                    doneAt = frameCount;
+                }
+            } else if (stage == 2 && frameCount > wait + 5 && !qcTestBusy(app)) {
+                for (auto& l : qcTestSummary(qn)) std::printf("QC after %s\n", l.c_str());
+                for (auto& m : app.log) std::printf("QC log: %s\n", m.c_str());
+                stage = 3;
+                doneAt = frameCount;
+            }
+        }
         // STRATA_TEST_VIEWSWAP=<node>: zoom into the viewer, switch to <node>, report the view before and after
         bool swapTest = false;
         if (const char* tv = std::getenv("STRATA_TEST_VIEWSWAP"); tv && *tv && !opt.screenshot.empty()) {
@@ -2367,7 +2396,7 @@ int main(int argc, char** argv) {
                     scanResult = conflicts.empty() ? 0 : 3;
                     break;
                 }
-            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !flowTest && !markupTest && !vanishTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
+            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !flowTest && !markupTest && !vanishTest && !matchTest && !dragTest && !camTest && !qcTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
                 if (std::getenv("STRATA_TEST_OPEN")) std::fprintf(stderr, "OPENTEST viewed '%s'\n", app.viewed.c_str());
                 if (std::getenv("STRATA_TEST_VIEWER")) {
                     const auto& v=ui.viewer;

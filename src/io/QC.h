@@ -27,7 +27,14 @@ struct Options {
     double stuckPercent = 50.0;    // an outlier at the same pixel in this % of frames: a stuck / dead sensor pixel
     bool negativesAreErrors = false;  // negative RGB is common in scene-linear plates: a warning by default
     int maxPixelsListed = 20;      // per frame, per kind
+    // What the shot should be (empty / 0: not checked against, only for consistency across frames)
+    std::string expectColorspace;  // "ACEScg", "ACES2065-1", "Rec.709", "Rec.2020", "P3-D65", "ARRI Wide Gamut 3", ...
+    double expectFps = 0;
+    long expectFirst = 0, expectLast = -1;  // the frame range the shot should cover (last < first: not checked)
 };
+
+// The colour spaces QC recognises from an EXR's chromaticities (what the menus offer).
+const std::vector<std::string>& knownColorspaces();
 
 struct PixelHit {
     int x = 0, y = 0;
@@ -54,7 +61,21 @@ struct FrameStats {
     long long hotPixels = 0, deadPixels = 0;
     std::vector<PixelHit> hot, dead;  // the first few
     std::vector<float> thumb;      // 32x18 luma, for repeat detection
+    // from the file's metadata (applyMetadata)
+    std::string colorspace;        // recognised name, the tag as written, or "" (none)
+    std::string colorspaceFrom;    // "chromaticities", "ACES container", or the attribute's name
+    double fps = 0;                // 0: the file doesn't say
+    std::string timecode;          // "HH:MM:SS:FF" (";" before FF: drop frame), or ""
 };
+
+// Fill a frame's colour space, frame rate and timecode from its metadata, in the form a Read node
+// gives it (Node::metadata: "exr/<attribute>", "timecode", "fps").
+void applyMetadata(FrameStats& s, const json& md);
+// The same metadata from a file read directly (ExrFile::attributes).
+json metadataOf(const json& exrAttributes);
+// The file a frame comes from when it isn't on disk ("" when it is, or isn't a file): a Read shows a
+// stand-in for a missing frame (black, a checkerboard, the nearest frame), which QC must not measure.
+std::string missingFile(const json& md);
 
 struct Issue {
     long frame = 0;                // 0 with allFrames: a whole-shot issue

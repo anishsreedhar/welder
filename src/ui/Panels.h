@@ -792,6 +792,13 @@ void drawRotoTab(App& app, UiState& ui, Node* n, int section);
 void drawSplineWarpSwitch(App& app, UiState& ui, Node* n);  // SplineWarp: edit the A or the B curves
 // Shuffle's channel-routing knobs (Properties).
 void drawShufflePanel(App& app, UiState& ui, Node* n);
+// QCCheck: check the shot, list the problems, repair them (ui/QCPanel.cpp)
+void drawQCPanel(App& app, UiState& ui, Node* n);
+// for STRATA_TEST_QC: the panel's buttons, whether a job (or a repair's pending check) is running, the results
+void qcTestStart(App& app, const std::string& node);
+void qcTestRepair(App& app, const std::string& node);
+bool qcTestBusy(App& app);
+std::vector<std::string> qcTestSummary(const std::string& node);
 // Hotkeys
 struct Shortcut { const char* context; const char* keys; const char* action; bool available; };
 const std::vector<Shortcut>& shortcuts();

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <map>
 
+#include "../core/Engine.h"
 #include "Compare.h"
 #include "ImageIO.h"
 
@@ -167,6 +168,14 @@ json planRepair(Report& r, const RepairOptions& o) {
             i.fix = "needs a new plate: clipped highlights hold no detail to recover";
         } else if (c == "noise") {
             i.fix = "match by hand: Denoise to bring it down, or Grain / ScannedGrain to add it back";
+        } else if (c == "colorspace") {
+            i.fix = "not repaired: set the Read's colour space to what the plate really is, or ask for the plate in the right one";
+        } else if (c == "fps") {
+            i.fix = "not repaired: metadata only - check with production whether the shot is really at this rate";
+        } else if (c == "range") {
+            i.fix = "not repaired: ask for the missing frames (or confirm the cut)";
+        } else if (c == "timecode") {
+            i.fix = "check the edit: a break in timecode usually means dropped or repeated source frames";
         } else if (c == "channels") {
             i.fix = "check the render: this frame has different channels";
         } else if (c == "black") {
@@ -188,8 +197,12 @@ json planRepair(Report& r, const RepairOptions& o) {
         y += 100;
         prev = name;
     };
-    add("Read_plate", "Read",
-        {{"file", o.platePattern}, {"first", first}, {"last", last}, {"origfirst", first}, {"origlast", last}, {"missing_frames", "nearest frame"}});
+    if (o.sourceNode.empty())
+        add("Read_plate", "Read",
+            {{"file", o.platePattern}, {"first", first}, {"last", last}, {"origfirst", first}, {"origlast", last},
+             {"missing_frames", "nearest frame"}});
+    else
+        prev = o.sourceNode;
     if (anyFormat) add("Fix_format", "Reformat", {{"type", "to format"}, {"format", json::array({W, H})}, {"resize", "fit"}});
     if (anyNan) {
         // NaNKiller alone fills a pixel from its neighbours, which fails inside an area of bad pixels
@@ -250,13 +263,49 @@ json planRepair(Report& r, const RepairOptions& o) {
         for (long f = first; f <= last; ++f) amount.push_back({f, flickerFrames.count(f) ? 1.0 : 0.0});
         add("Fix_flicker", "Deflicker", {{"mode", "global"}, {"frames", 3}, {"amount", keys(amount, "constant")}});
     }
-    const fs::path plateName = fs::path(o.platePattern).filename();
-    r.repairedPattern = (fs::path(o.dir) / plateName).string();
-    add("Write_repaired", "Write",
-        {{"file", r.repairedPattern}, {"file_type", "exr"}, {"datatype", "float"}, {"compression", "zip"}, {"create_directories", true}});
-    r.repairComp = (fs::path(o.dir) / "repair.weld").string();
+    const std::string output = prev;
+    if (o.sourceNode.empty()) {
+        const fs::path plateName = fs::path(o.platePattern).filename();
+        r.repairedPattern = (fs::path(o.dir) / plateName).string();
+        add("Write_repaired", "Write",
+            {{"file", r.repairedPattern}, {"file_type", "exr"}, {"datatype", "float"}, {"compression", "zip"}, {"create_directories", true}});
+        r.repairComp = (fs::path(o.dir) / "repair.weld").string();
+    }
 
-    return {{"strata", 1}, {"format", {{"width", W}, {"height", H}}}, {"frame_range", json::array({first, last})}, {"nodes", nodes}};
+    return {{"strata", 1}, {"format", {{"width", W}, {"height", H}}}, {"frame_range", json::array({first, last})}, {"nodes", nodes},
+            {"output", output}};
+}
+
+double calibrateRegrain(Engine& e, Node* g, const Report& report, const Options& o) {
+    if (report.rebuilt.empty() || !g) return 0;
+    std::vector<double> noise;
+    for (auto& f : report.frames)
+        if (f.ok && !std::binary_search(report.rebuilt.begin(), report.rebuilt.end(), f.frame)) noise.push_back(f.noise);
+    if (noise.empty()) return 0;
+    std::sort(noise.begin(), noise.end());
+    const double target = noise[noise.size() / 2];
+    const double f = (double)report.rebuilt.front();
+    auto measure = [&](double amount) {
+        g->params.data["intensity"] = json::array({amount, amount, amount});
+        g->paramsChanged();
+        e.clearMemo();
+        const Format fmt = g->format(e, f);
+        return analyzeFrame(*e.renderRegion(g, f, fmt.box()), fmt, o).noise;
+    };
+    const double base = measure(0);
+    double amount = 0;
+    if (target > base * 1.02) {
+        auto solve = [&](double test, double measured) {
+            const double k = std::sqrt(std::max(measured * measured - base * base, 1e-12)) / test;
+            return std::clamp(std::sqrt(target * target - base * base) / k, 0.0, 1.0);
+        };
+        amount = solve(0.05, measure(0.05));
+        if (amount > 0) amount = solve(amount, measure(amount));
+    }
+    g->params.data["intensity"] = json::array({amount, amount, amount});
+    g->paramsChanged();
+    e.clearMemo();
+    return amount;
 }
 
 void markAfter(Report& r, const Report& after) {

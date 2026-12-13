@@ -1,8 +1,10 @@
 #include "QC.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <cstdio>
 #include <map>
 #include <mutex>
@@ -52,6 +54,139 @@ std::string htmlEscape(const std::string& s) {
 }
 
 }  // namespace
+
+
+// ---------------------------------------------------------------- colour space, frame rate, timecode
+namespace {
+
+struct Primaries {
+    const char* name;
+    double v[8];  // red, green, blue, white: x, y
+};
+const Primaries kPrimaries[] = {
+    {"Rec.709", {0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290}},
+    {"ACES2065-1", {0.7347, 0.2653, 0.0, 1.0, 0.0001, -0.0770, 0.32168, 0.33767}},
+    {"ACEScg", {0.713, 0.293, 0.165, 0.830, 0.128, 0.044, 0.32168, 0.33767}},
+    {"Rec.2020", {0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290}},
+    {"P3-D65", {0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.3127, 0.3290}},
+    {"DCI-P3", {0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.314, 0.351}},
+    {"ARRI Wide Gamut 3", {0.684, 0.313, 0.221, 0.848, 0.0861, -0.102, 0.3127, 0.3290}},
+    {"ARRI Wide Gamut 4", {0.7347, 0.2653, 0.1424, 0.8576, 0.0991, -0.0308, 0.3127, 0.3290}},
+    {"S-Gamut3.Cine", {0.766, 0.275, 0.225, 0.800, 0.089, -0.087, 0.3127, 0.3290}},
+    {"REDWideGamutRGB", {0.780308, 0.304253, 0.121595, 1.493994, 0.095612, -0.084589, 0.3127, 0.3290}},
+};
+
+std::string norm(std::string s) {
+    std::string r;
+    for (char c : s)
+        if (std::isalnum((unsigned char)c)) r += (char)std::tolower((unsigned char)c);
+    return r;
+}
+
+// Whether a colour space found in a file is the one asked for (names as tools write them vary).
+bool sameColorspace(const std::string& found, const std::string& want) {
+    const std::string a = norm(found), b = norm(want);
+    if (a.empty() || b.empty()) return false;
+    if (a == b) return true;
+    static const std::vector<std::vector<std::string>> aliases = {
+        {"rec709", "bt709", "srgb", "linsrgb", "linrec709", "srgblinear", "rec709linear"},
+        {"aces20651", "ap0", "aces", "linap0", "acesap0"},
+        {"acescg", "ap1", "linap1", "acesap1"},
+        {"rec2020", "bt2020", "linrec2020"},
+        {"p3d65", "displayp3", "linp3d65"},
+        {"dcip3", "p3dci"},
+        {"arriwidegamut3", "awg3", "awg", "alexawidegamut"},
+        {"arriwidegamut4", "awg4"},
+        {"sgamut3cine"},
+        {"redwidegamutrgb", "rwg"},
+    };
+    for (auto& g : aliases) {
+        bool fa = false, fb = false;
+        for (auto& x : g) {
+            fa = fa || a == x || (x.size() > 3 && a.find(x) != std::string::npos);
+            fb = fb || b == x || (x.size() > 3 && b.find(x) != std::string::npos);
+        }
+        if (fa && fb) return true;
+    }
+    return false;
+}
+
+// "01:00:00:12" -> frames from midnight at fps (whole-frame rates; drop frame: -1)
+long timecodeFrames(const std::string& tc, double fps) {
+    if (tc.find(';') != std::string::npos || fps <= 0) return -1;
+    int h, m, sec, f;
+    if (std::sscanf(tc.c_str(), "%d:%d:%d:%d", &h, &m, &sec, &f) != 4) return -1;
+    const long r = std::lround(fps);
+    return ((long)(h * 60 + m) * 60 + sec) * r + f;
+}
+
+}  // namespace
+
+const std::vector<std::string>& knownColorspaces() {
+    static std::vector<std::string> v = [] {
+        std::vector<std::string> r;
+        for (auto& p : kPrimaries) r.push_back(p.name);
+        return r;
+    }();
+    return v;
+}
+
+std::string missingFile(const json& md) {
+    if (!md.is_object() || !md.contains("input/filename") || !md["input/filename"].is_string()) return "";
+    const std::string p = md["input/filename"].get<std::string>();
+    std::error_code ec;
+    return p.empty() || std::filesystem::exists(p, ec) ? "" : p;
+}
+
+json metadataOf(const json& attrs) {
+    json md = json::object();
+    if (!attrs.is_object()) return md;
+    for (auto& [k, v] : attrs.items()) md["exr/" + k] = v;
+    if (attrs.contains("timeCode") && attrs["timeCode"].is_string()) md["timecode"] = attrs["timeCode"];
+    if (attrs.contains("framesPerSecond") && attrs["framesPerSecond"].is_number()) md["fps"] = attrs["framesPerSecond"];
+    return md;
+}
+
+void applyMetadata(FrameStats& s, const json& md) {
+    if (!md.is_object()) return;
+    if (md.contains("fps") && md["fps"].is_number()) s.fps = md["fps"].get<double>();
+    else if (md.contains("exr/framesPerSecond") && md["exr/framesPerSecond"].is_number()) s.fps = md["exr/framesPerSecond"].get<double>();
+    if (md.contains("timecode") && md["timecode"].is_string()) s.timecode = md["timecode"].get<std::string>();
+    // colour space: the primaries, an ACES container, or a tag written by the tool that made it
+    const json* chroma = md.contains("exr/chromaticities") ? &md["exr/chromaticities"] : nullptr;
+    if (chroma && chroma->is_array() && chroma->size() == 8) {
+        double v[8];
+        for (int i = 0; i < 8; ++i) v[i] = (*chroma)[i].get<double>();
+        s.colorspaceFrom = "chromaticities";
+        for (auto& p : kPrimaries) {
+            bool same = true;
+            for (int i = 0; i < 8; ++i) same = same && std::fabs(v[i] - p.v[i]) < 0.002;
+            if (same) {
+                s.colorspace = p.name;
+                return;
+            }
+        }
+        char b[160];
+        std::snprintf(b, sizeof b, "custom primaries (red %.3f,%.3f green %.3f,%.3f blue %.3f,%.3f white %.4f,%.4f)", v[0], v[1], v[2], v[3],
+                      v[4], v[5], v[6], v[7]);
+        s.colorspace = b;
+        return;
+    }
+    if (md.contains("exr/acesImageContainerFlag") && md["exr/acesImageContainerFlag"] == 1) {
+        s.colorspace = "ACES2065-1";
+        s.colorspaceFrom = "ACES container";
+        return;
+    }
+    auto endsWith = [](const std::string& a, const std::string& b) { return a.size() >= b.size() && a.compare(a.size() - b.size(), b.size(), b) == 0; };
+    for (auto& [k, v] : md.items()) {
+        const std::string n = norm(k);
+        if (v.is_string() && !v.get<std::string>().empty() && (endsWith(n, "colorspace") || endsWith(n, "colourspace"))) {
+            s.colorspace = v.get<std::string>();
+            s.colorspaceFrom = k.rfind("exr/", 0) == 0 ? k.substr(4) : k;
+            return;
+        }
+    }
+}
 
 FrameStats analyzeFrame(const Image& img, const Format& fmt, const Options& o) {
     FrameStats s;
@@ -340,6 +475,91 @@ Report buildReport(std::vector<FrameStats> frames, const std::string& source, co
         for (auto& h : f.dead)
             if (!stuck.count({h.x, h.y}) && listed++ < o.maxPixelsListed)
                 add(f.frame, "dark_pixel", false, "dark pixel at " + std::to_string(h.x) + "," + std::to_string(h.y), h.x, h.y);
+    }
+
+    // Colour space, frame rate, frame range, timecode: from the files' metadata.
+    if (!ok.empty()) {
+        const FrameStats* csRef = nullptr;
+        for (auto* f : ok)
+            if (!f->colorspace.empty()) { csRef = f; break; }
+        if (csRef) {
+            for (auto* f : ok)
+                if (f->colorspace != csRef->colorspace)
+                    add(f->frame, "colorspace", true,
+                        "colour space " + (f->colorspace.empty() ? std::string("not recorded") : f->colorspace) + " (frame " +
+                            std::to_string(csRef->frame) + " is " + csRef->colorspace + ")");
+            if (!o.expectColorspace.empty() && !sameColorspace(csRef->colorspace, o.expectColorspace)) {
+                Issue i;
+                i.allFrames = true;
+                i.check = "colorspace";
+                i.severity = "error";
+                i.message = "colour space is " + csRef->colorspace + " (from " + csRef->colorspaceFrom + "), expected " + o.expectColorspace;
+                r.issues.push_back(i);
+            }
+        } else if (!o.expectColorspace.empty()) {
+            Issue i;
+            i.allFrames = true;
+            i.check = "colorspace";
+            i.severity = "warning";
+            i.message = "colour space can't be confirmed: the files don't record one (expected " + o.expectColorspace + ")";
+            r.issues.push_back(i);
+        }
+
+        const FrameStats* fpsRef = nullptr;
+        for (auto* f : ok)
+            if (f->fps > 0) { fpsRef = f; break; }
+        if (fpsRef) {
+            for (auto* f : ok)
+                if (f->fps > 0 && std::fabs(f->fps - fpsRef->fps) > 0.01)
+                    add(f->frame, "fps", true, fmtNum(f->fps, 5) + " fps (frame " + std::to_string(fpsRef->frame) + " is " + fmtNum(fpsRef->fps, 5) + ")");
+            if (o.expectFps > 0 && std::fabs(fpsRef->fps - o.expectFps) > 0.01) {
+                Issue i;
+                i.allFrames = true;
+                i.check = "fps";
+                i.severity = "error";
+                i.message = "frame rate is " + fmtNum(fpsRef->fps, 5) + " fps, expected " + fmtNum(o.expectFps, 5);
+                r.issues.push_back(i);
+            }
+        } else if (o.expectFps > 0) {
+            Issue i;
+            i.allFrames = true;
+            i.check = "fps";
+            i.severity = "warning";
+            i.message = "frame rate can't be confirmed: the files don't record one (expected " + fmtNum(o.expectFps, 5) + " fps)";
+            r.issues.push_back(i);
+        }
+
+        // timecode: each frame one on from the frame before it
+        const FrameStats* prevTc = nullptr;
+        for (auto* f : ok) {
+            if (f->timecode.empty()) continue;
+            const double rate = f->fps > 0 ? f->fps : fpsRef ? fpsRef->fps : o.expectFps;
+            if (prevTc) {
+                const long a = timecodeFrames(prevTc->timecode, rate), b = timecodeFrames(f->timecode, rate);
+                if (a >= 0 && b >= 0 && b - a != f->frame - prevTc->frame)
+                    add(f->frame, "timecode", false,
+                        "timecode jumps from " + prevTc->timecode + " (frame " + std::to_string(prevTc->frame) + ") to " + f->timecode + ": " +
+                            std::to_string(b - a) + " timecode frames for " + std::to_string(f->frame - prevTc->frame) + " frame(s)");
+            }
+            prevTc = f;
+        }
+    }
+    if (o.expectLast >= o.expectFirst && !frames.empty()) {
+        const long a = frames.front().frame, b = frames.back().frame;
+        auto range = [](long x, long y) { return x == y ? std::to_string(x) : std::to_string(x) + "-" + std::to_string(y); };
+        auto shot = [&](bool error, const std::string& msg) {
+            Issue i;
+            i.allFrames = true;
+            i.check = "range";
+            i.severity = error ? "error" : "warning";
+            i.message = msg;
+            r.issues.push_back(i);
+        };
+        const std::string want = " of the expected " + range(o.expectFirst, o.expectLast);
+        if (a > o.expectFirst) shot(true, "starts at " + std::to_string(a) + ": frames " + range(o.expectFirst, std::min(a - 1, o.expectLast)) + want + " aren't there");
+        if (b < o.expectLast) shot(true, "ends at " + std::to_string(b) + ": frames " + range(std::max(b + 1, o.expectFirst), o.expectLast) + want + " aren't there");
+        if (a < o.expectFirst || b > o.expectLast)
+            shot(false, "runs " + range(a, b) + ", beyond the expected " + range(o.expectFirst, o.expectLast) + " (handles?)");
     }
 
     // Across the shot.

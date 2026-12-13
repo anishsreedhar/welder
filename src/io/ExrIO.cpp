@@ -88,6 +88,12 @@ json attributesOf(const Imf::Header& h) {
             const auto packing = std::lround(fps) == 50 ? Imf::TimeCode::TV50_PACKING : Imf::TimeCode::TV60_PACKING;
             out[n] = raster::timecodeFromBcd(x->value().timeAndFlags(packing), fps);
         } else if (auto* x = dynamic_cast<const Imf::StringVectorAttribute*>(&a)) out[n] = x->value();
+        else if (auto* x = dynamic_cast<const Imf::ChromaticitiesAttribute*>(&a)) {
+            // the primaries and white point (red, green, blue, white: x, y each): what colour space
+            // the pixels are in (QC reads it). Not written back: a Write's own conversion decides.
+            const Imf::Chromaticities& c = x->value();
+            out[n] = {c.red.x, c.red.y, c.green.x, c.green.y, c.blue.x, c.blue.y, c.white.x, c.white.y};
+        }
     }
     return out;
 }
@@ -109,7 +115,7 @@ json fileAttributes(Imf::MultiPartInputFile& in) {
 void writeAttributes(Imf::Header& h, const json& attrs) {
     if (!attrs.is_object()) return;
     for (auto& [n, v] : attrs.items()) {
-        if (n.empty() || layoutAttribute(n) || n == "timeCode" || n == "framesPerSecond") continue;
+        if (n.empty() || layoutAttribute(n) || n == "timeCode" || n == "framesPerSecond" || n == "chromaticities") continue;
         try {
             if (v.is_string()) h.insert(n, Imf::StringAttribute(v.get<std::string>()));
             else if (v.is_number_integer()) h.insert(n, Imf::IntAttribute(v.get<int>()));

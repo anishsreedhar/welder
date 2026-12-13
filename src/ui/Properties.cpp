@@ -5030,6 +5030,11 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         });
         for (auto& k : def->knobs) shown.insert(k.name);
         for (const char* k : {"ml", "history", "promoted"}) shown.insert(k);
+    } else if (n->type == "QCCheck" && def) {
+        drawQCPanel(app, ui, n);
+        ImGui::SeparatorText("Viewer highlight");
+        drawKnobs(c, *def, mainTabKey);
+        for (auto& k : def->knobs) shown.insert(k.name);
     } else if (n->type == "Backdrop") {
         backdropControls(c);
         shown.insert({"label", "color", "note_font_size", "appearance", "border_width", "z_order"});
