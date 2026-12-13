@@ -425,9 +425,11 @@ public:
             for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
                 for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
                     const float X = (float)((x + 0.5) / s), Y = (float)((y + 0.5) / s);
-                    // two octaves: the second adds irregularity
-                    float n = noise::value3(X, Y, 0.5f, seed + c * 101u) * 2 - 1;
-                    n = (float)(n * (1 - irr[c] * 0.5) + irr[c] * 0.5 * (noise::value3(X * 2.3f, Y * 2.3f, 3.7f, seed + c * 131u) * 2 - 1));
+                    // two octaves: the second adds irregularity. value3 is already -1..1: scaled by 2
+                    // (the strength the grain has always had) but not shifted, so the grain averages 0
+                    // and doesn't darken the picture.
+                    float n = noise::value3(X, Y, 0.5f, seed + c * 101u) * 2;
+                    n = (float)(n * (1 - irr[c] * 0.5) + irr[c] * 0.5 * (noise::value3(X * 2.3f, Y * 2.3f, 3.7f, seed + c * 131u) * 2));
                     float* o = out.px(x, y);
                     const double v = o[oc];
                     // film grain is strongest in the mid tones
