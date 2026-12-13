@@ -296,6 +296,7 @@ void registerRelightNode();
 void registerDeepNodes();
 void registerGroupNodes();
 void registerCryptomatteNode();
+void registerQCNodes();
 namespace geo {
 void register3DNodes();
 }
@@ -367,6 +368,7 @@ void registerBuiltinNodes() {
     registerDeepNodes();
     registerGroupNodes();
     registerCryptomatteNode();
+    registerQCNodes();
 }
 
 }  // namespace strata

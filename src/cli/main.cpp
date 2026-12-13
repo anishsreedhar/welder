@@ -7,8 +7,11 @@
 //   welder python <script.py> [--comp shot.weld] [--python exe] [script args...] [-- more script args]
 //   welder mcp    [--headless] [--comp shot.weld] [--http port]   (an MCP server: core/Mcp.h)
 //   welder compare <test> <reference> [-f frames] [--tolerance t] [--fail-percent p] [--diff d.####.exr] [--json r.json]
+//   welder qc <plate.####.exr> | --comp <comp.weld> --node <Node>  [-f frames] [--html r.html] [--json r.json]
 //   strata types
 //   strata ofx-list [plugin paths...]
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -33,6 +36,7 @@
 #include "../core/ScriptApi.h"
 #include "../io/Compare.h"
 #include "../io/ImageIO.h"
+#include "../io/QC.h"
 #include "../ofx/OfxHost.h"
 
 using namespace strata;
@@ -55,6 +59,9 @@ void usage() {
                  "  welder mcp    [--headless] [--comp shot.weld] [--http port]   (MCP server for AI clients, docs/MCP.md)\n"
                  "  welder compare <test> <reference> [-f 1001-1100] [--tolerance 0.002] [--fail-percent 0] [--channels R,G,B,A]\n"
                  "                 [--diff diff.####.exr] [--json report.json] [-q]   (image / sequence regression check: docs/NK_COMPARE.md)\n"
+                 "  welder qc     <plate.####.exr> [-f 1001-1100] [--html report.html] [--json report.json] [-q]\n"
+                 "  welder qc     --comp <comp.weld> --node <Node> [-f 1001-1100] [...]   (plate / render QC: docs/QC.md)\n"
+                 "                 [--flicker 3] [--soft 30] [--noise 40] [--blocking 1.35] [--clip 0.5] [--outlier 4] [--negatives-are-errors]\n"
                  "  welder types\n"
                  "  welder ofx-list [dir ...]   (also searches $OFX_PLUGIN_PATH)\n";
 }
@@ -565,6 +572,151 @@ int cmdCompare(int argc, char** argv) {
     return unreadable ? 2 : failed ? 1 : 0;
 }
 
+// The frame numbers of a "name.####.ext" / "name.%04d.ext" sequence that exist on disk (sorted).
+std::vector<long> findSequenceFrames(const std::string& pattern) {
+    namespace fs = std::filesystem;
+    std::vector<long> found;
+    const fs::path p(pattern);
+    const std::string name = p.filename().string();
+    std::string prefix, suffix;
+    size_t hash = name.find('#');
+    if (hash != std::string::npos) {
+        size_t end = hash;
+        while (end < name.size() && name[end] == '#') ++end;
+        prefix = name.substr(0, hash);
+        suffix = name.substr(end);
+    } else {
+        size_t pc = name.find('%');
+        size_t d = pc == std::string::npos ? pc : name.find('d', pc);
+        if (d == std::string::npos) return found;
+        prefix = name.substr(0, pc);
+        suffix = name.substr(d + 1);
+    }
+    const fs::path dir = p.has_parent_path() ? p.parent_path() : fs::path(".");
+    std::error_code ec;
+    for (auto& entry : fs::directory_iterator(dir, ec)) {
+        const std::string f = entry.path().filename().string();
+        if (f.size() <= prefix.size() + suffix.size() || f.compare(0, prefix.size(), prefix) != 0 ||
+            f.compare(f.size() - suffix.size(), suffix.size(), suffix) != 0)
+            continue;
+        const std::string mid = f.substr(prefix.size(), f.size() - prefix.size() - suffix.size());
+        if (mid.empty() || !std::all_of(mid.begin(), mid.end(), [](char c) { return std::isdigit((unsigned char)c) || c == '-'; })) continue;
+        try { found.push_back(std::stol(mid)); } catch (...) {}
+    }
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
+// Plate / render QC: bad values, flicker, repeated, soft or noisy frames, stuck pixels, blocking...
+int cmdQc(int argc, char** argv) {
+    std::vector<std::string> pos;
+    qc::Options o;
+    std::string frames, compPath, nodeName, jsonPath, htmlPath;
+    bool quiet = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string s = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) throw std::runtime_error("missing value for " + s);
+            return argv[++i];
+        };
+        if (s == "-f" || s == "--frames") frames = next();
+        else if (s == "--comp") compPath = next();
+        else if (s == "--node") nodeName = next();
+        else if (s == "--json") jsonPath = next();
+        else if (s == "--html") htmlPath = next();
+        else if (s == "--flicker") o.flickerPercent = std::stod(next());
+        else if (s == "--soft") o.softPercent = std::stod(next());
+        else if (s == "--noise") o.noisePercent = std::stod(next());
+        else if (s == "--blocking") o.blockiness = std::stod(next());
+        else if (s == "--clip") o.clipPercent = std::stod(next());
+        else if (s == "--outlier") o.outlierRatio = std::stod(next());
+        else if (s == "--negatives-are-errors") o.negativesAreErrors = true;
+        else if (s == "-q" || s == "--quiet") quiet = true;
+        else pos.push_back(s);
+    }
+    const bool fromComp = !compPath.empty();
+    if (fromComp ? nodeName.empty() : pos.size() != 1) { usage(); return 2; }
+
+    std::vector<double> list;
+    std::unique_ptr<Comp> comp;
+    Node* node = nullptr;
+    if (fromComp) {
+        comp = load(compPath);
+        node = comp->find(nodeName);
+        if (!node) { std::cerr << "no node named " << nodeName << "\n"; return 2; }
+    }
+    if (!frames.empty()) {
+        std::string err;
+        if (!parseFrameList(frames, list, &err)) { std::cerr << "bad frame list: " << err << "\n"; return 2; }
+    } else if (fromComp) {
+        for (double f = comp->firstFrame; f <= comp->lastFrame; f += 1.0) list.push_back(f);
+    } else if (compare::framePath(pos[0], 1) == pos[0]) {
+        list.push_back(0);  // a single image
+    } else {
+        const std::vector<long> found = findSequenceFrames(pos[0]);
+        if (found.empty()) { std::cerr << "no frames found for " << pos[0] << " (give -f for the range)\n"; return 2; }
+        for (long f = found.front(); f <= found.back(); ++f) list.push_back((double)f);  // gaps show as missing
+    }
+
+    std::unique_ptr<Engine> engine;
+    if (fromComp) engine = std::make_unique<Engine>(engineOpts(Args{}));
+    const std::string source = fromComp ? compPath + " : " + nodeName : pos[0];
+    std::vector<qc::FrameStats> stats;
+    for (double f : list) {
+        const long fr = std::lround(f);
+        qc::FrameStats st;
+        st.frame = fr;
+        st.source = fromComp ? nodeName : compare::framePath(pos[0], fr);
+        auto t0 = std::chrono::steady_clock::now();
+        try {
+            if (fromComp) {
+                const Format fmt = node->format(*engine, f);
+                ImagePtr img = engine->renderRegion(node, f, fmt.box());
+                st = qc::analyzeFrame(*img, fmt, o);
+            } else {
+                if (!std::filesystem::exists(st.source)) throw std::runtime_error("missing file " + st.source);
+                const ExrFile file = readImage(st.source);
+                st = qc::analyzeFrame(*file.image, file.format, o);
+            }
+            st.frame = fr;
+            st.source = fromComp ? nodeName : compare::framePath(pos[0], fr);
+        } catch (const std::exception& e) {
+            st.ok = false;
+            st.error = e.what();
+        }
+        if (!quiet) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (st.ok)
+                std::printf("frame %-6ld luma %.4f  sharp %.4f  noise %.5f  nan %lld  hot %lld  (%.0f ms)\n", fr, st.meanLuma,
+                            st.sharpness, st.noise, st.nan + st.inf, st.hotPixels, ms);
+            else
+                std::printf("frame %-6ld ERROR %s\n", fr, st.error.c_str());
+            std::fflush(stdout);
+        }
+        st.thumb.shrink_to_fit();
+        stats.push_back(std::move(st));
+    }
+
+    qc::Report report = qc::buildReport(std::move(stats), source, o);
+    if (!quiet) std::printf("\n");
+    for (auto& i : report.issues)
+        std::printf("%-6s %-7s %-12s %s\n", i.allFrames ? "all" : std::to_string(i.frame).c_str(), i.severity.c_str(), i.check.c_str(),
+                    i.message.c_str());
+    if (!jsonPath.empty()) {
+        std::ofstream f(jsonPath);
+        if (!f) { std::cerr << "cannot write " << jsonPath << "\n"; return 2; }
+        f << report.toJson().dump(2) << "\n";
+    }
+    if (!htmlPath.empty()) {
+        std::ofstream f(htmlPath);
+        if (!f) { std::cerr << "cannot write " << htmlPath << "\n"; return 2; }
+        f << report.toHtml();
+    }
+    std::printf("%s: %zu frame(s), %d error(s), %d warning(s)\n", report.pass() ? "PASS" : "FAIL", report.frames.size(), report.errors,
+                report.warnings);
+    return report.pass() ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -583,6 +735,7 @@ int main(int argc, char** argv) {
         if (cmd == "mcp") return cmdMcp(argc, argv);
         if (cmd == "stress") return stress::run(argc, argv, 2);
         if (cmd == "compare") return cmdCompare(argc, argv);
+        if (cmd == "qc") return cmdQc(argc, argv);
         Args a = parseArgs(argc, argv, 2);
         if (!a.pathMappings.empty()) {
             std::ifstream mappings(a.pathMappings);

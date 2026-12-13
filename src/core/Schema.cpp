@@ -2820,6 +2820,16 @@ std::vector<NodeDef> build() {
                  "(right-click > Convert backdrop to Precomp)."});
     d.push_back({"StickyNote", "Other", {Txt("label", "text", "the note")}, "A note in the node graph."});
     d.push_back({"NoOp", "Other", {}, ""});
+    d.push_back({"QCCheck", "Other",
+                 {B("highlight", "highlight problems", true, "Off: the input passes through untouched"),
+                  Div("checks"), B("nan", "NaN / infinite (magenta)", true), B("negative", "negative RGB (blue)", true),
+                  Tip(F("over", "over (red)", 0, 0, 16), "Paint pixels with any RGB above this; 0 turns the check off"),
+                  B("outliers", "hot / dead pixels (green)", true),
+                  Tip(F("outlier_ratio", "outlier ratio", 4, 1.5, 20), "Brighter (or darker) than every neighbour by this factor"),
+                  Tip(F("outlier_floor", "outlier floor", 0.05, 0, 1), "...and by at least this much, so noise in the blacks is ignored")},
+                 "Paints plate and render problems in the viewer: NaN and infinite values, negatives, over-range values, "
+                 "hot pixels, fireflies and dead pixels. The same tests as `welder qc` (docs/QC.md), which also checks flicker, "
+                 "repeated, soft and noisy frames across a shot."});
     d.push_back({"OFX", "OFX", {S("plugin", "plugin id", ""), J("values", "values", json::object(), "{\"param\": value, ...}")}, ""});
     return d;
 }
