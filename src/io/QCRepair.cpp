@@ -70,19 +70,21 @@ json planRepair(Report& r, const RepairOptions& o) {
     for (auto& f : r.frames)
         if (f.ok && !rebuild.count(f.frame)) good.push_back(f.frame);
 
+    if (good.empty()) rebuild.clear();  // No neighbour is available. Keep local pixel repairs enabled.
+
     // Pixels to paint out: stuck ones on every frame, fireflies and dropouts on theirs.
     std::set<std::pair<int, int>> stuck;
     for (auto& i : r.issues)
         if (i.allFrames && (i.check == "stuck_pixel" || i.check == "dead_pixel") && !skipped(i.check)) stuck.insert({i.x, i.y});
-    const bool paintTransient = !skipped("hot_pixel");
-    const std::string maskPattern = (fs::path(o.dir) / "masks" / "qc_mask.####.exr").string();
+    const bool paintHot = !skipped("hot_pixel"), paintDark = !skipped("dark_pixel");
+    std::string maskPattern;
     long maskFrames = 0;
     for (auto& f : r.frames) {
         std::vector<std::pair<int, int>> pts(stuck.begin(), stuck.end());
-        if (paintTransient && f.ok) {
+        if (f.ok && paintHot)
             for (auto& h : f.hot) pts.push_back({h.x, h.y});
+        if (f.ok && paintDark)
             for (auto& h : f.dead) pts.push_back({h.x, h.y});
-        }
         if (pts.empty()) continue;
         Image mask(Box(0, 0, W, H), rgbaChannels());
         for (auto& [x, y] : pts)
@@ -92,7 +94,14 @@ json planRepair(Report& r, const RepairOptions& o) {
                         float* p = mask.px(x + dx, y + dy);
                         p[0] = p[1] = p[2] = p[3] = 1;
                     }
-        fs::create_directories(fs::path(maskPattern).parent_path());
+        if (maskPattern.empty()) {
+            // Preserve masks referenced by an earlier repair, including after an undo or a retry.
+            fs::create_directories(o.dir);
+            fs::path dir = fs::path(o.dir) / "masks";
+            for (unsigned version = 2; !fs::create_directory(dir); ++version)
+                dir = fs::path(o.dir) / ("masks_" + std::to_string(version));
+            maskPattern = (dir / "qc_mask.####.exr").string();
+        }
         Format fmt;
         fmt.width = W;
         fmt.height = H;
@@ -265,7 +274,9 @@ json planRepair(Report& r, const RepairOptions& o) {
     }
     const std::string output = prev;
     if (o.sourceNode.empty()) {
-        const fs::path plateName = fs::path(o.platePattern).filename();
+        // Write produces float EXRs, including when the plate came from another format.
+        fs::path plateName = fs::path(o.platePattern).filename();
+        plateName.replace_extension(".exr");
         r.repairedPattern = (fs::path(o.dir) / plateName).string();
         add("Write_repaired", "Write",
             {{"file", r.repairedPattern}, {"file_type", "exr"}, {"datatype", "float"}, {"compression", "zip"}, {"create_directories", true}});

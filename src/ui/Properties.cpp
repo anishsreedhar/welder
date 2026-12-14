@@ -5727,6 +5727,8 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         for (const char* k : {"ml", "history", "promoted"}) shown.insert(k);
     } else if (n->type == "QCCheck" && def) {
         drawQCPanel(app, ui, n);
+        shown.insert({"expect_colorspace", "expect_fps_on", "expect_fps",
+                      "expect_range_on", "expect_first", "expect_last"});
         ImGui::SeparatorText("Viewer highlight");
         drawKnobs(c, *def, mainTabKey);
         for (auto& k : def->knobs) shown.insert(k.name);

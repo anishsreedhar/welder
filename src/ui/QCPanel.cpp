@@ -7,7 +7,6 @@
 // which makes every change through app.edit (one undo step).
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -38,14 +37,14 @@ struct QCJob {
     std::mutex m;
     std::thread th;
     std::atomic<bool> cancel{false};
-    bool running = false;
+    std::atomic<bool> running{false};
+    uint64_t compLoads = 0;
     std::string node;        // the QCCheck node
     std::string phase;       // what it's doing, for the panel
     int done = 0, total = 0;
     std::string error;
     // results, per QCCheck node
     std::map<std::string, std::shared_ptr<qc::Report>> reports;   // the last check
-    std::map<std::string, std::shared_ptr<qc::Report>> afters;    // the repaired result, checked
     std::map<std::string, std::string> repairOutput;               // the last repair node
     std::map<std::string, std::string> repairSource;               // the node the repairs follow (the plate)
     std::map<std::string, double> regrain;                         // measured, waiting to be set
@@ -53,7 +52,6 @@ struct QCJob {
     std::map<std::string, RepairChoice> choice;
     // a repair waiting for its nodes to land in the comp before its check starts
     std::string pendingAfter;
-    double pendingSince = 0;
 
     ~QCJob() {
         cancel = true;
@@ -65,7 +63,6 @@ QCJob& job() {
     return j;
 }
 
-double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // A copy of the comp, safe to render on another thread.
 std::shared_ptr<Comp> snapshot(App& app) {
@@ -156,7 +153,31 @@ void finish(const std::string& err = "") {
     j.error = err;
 }
 
+std::map<std::string, std::shared_ptr<std::map<std::string, std::string>>>& pendingNameMaps() {
+    static std::map<std::string, std::shared_ptr<std::map<std::string, std::string>>> m;
+    return m;
+}
+
+// Node names are only unique inside one comp. Retire any in-flight result when a new shot opens.
+void syncQCComp(const App& app) {
+    QCJob& j = job();
+    if (j.compLoads == app.compLoads) return;
+    std::lock_guard<std::mutex> lock(j.m);
+    j.compLoads = app.compLoads;
+    j.cancel = true;
+    j.node.clear();
+    j.reports.clear();
+    j.repairOutput.clear();
+    j.repairSource.clear();
+    j.regrain.clear();
+    j.regrainNode.clear();
+    j.choice.clear();
+    j.pendingAfter.clear();
+    pendingNameMaps().clear();
+}
+
 void startCheck(App& app, Node* qcNode) {
+    syncQCComp(app);
     QCJob& j = job();
     if (j.running) return;
     Node* src = qcNode->input(0);
@@ -172,7 +193,7 @@ void startCheck(App& app, Node* qcNode) {
         j.running = true;
         j.node = node;
         j.error.clear();
-        j.afters.erase(node);
+        j.reports.erase(node);
     }
     j.cancel = false;
     j.th = std::thread([c, node, input, opts, first = first, last = last] {
@@ -182,7 +203,7 @@ void startCheck(App& app, Node* qcNode) {
             if (job().cancel) return finish("stopped");
             auto r = std::make_shared<qc::Report>(qc::buildReport(std::move(frames), input, o));
             std::lock_guard<std::mutex> l(job().m);
-            job().reports[node] = r;
+            if (!job().cancel) job().reports[node] = r;
         } catch (const std::exception& ex) {
             return finish(ex.what());
         }
@@ -236,7 +257,7 @@ void startAfterCheck(App& app, const std::string& node) {
                     Engine e(eo);
                     const double amount = qc::calibrateRegrain(e, g, *orig, o);
                     std::lock_guard<std::mutex> l(job().m);
-                    job().regrain[node] = amount;
+                    if (!job().cancel) job().regrain[node] = amount;
                 }
             }
             auto frames = measure(*c, output, first, last, o, "checking the repairs", false);
@@ -246,18 +267,12 @@ void startAfterCheck(App& app, const std::string& node) {
             qc::markAfter(*marked, *after);
             marked->after = after;
             std::lock_guard<std::mutex> l(job().m);
-            job().reports[node] = marked;
-            job().afters[node] = after;
+            if (!job().cancel) job().reports[node] = marked;
         } catch (const std::exception& ex) {
             return finish(ex.what());
         }
         finish();
     });
-}
-
-std::map<std::string, std::shared_ptr<std::map<std::string, std::string>>>& pendingNameMaps() {
-    static std::map<std::string, std::shared_ptr<std::map<std::string, std::string>>> m;
-    return m;
 }
 
 // Where a node's repair masks go: beside the saved comp, else in the cache.
@@ -279,7 +294,11 @@ void repair(App& app, Node* qcNode) {
         rep = j.reports[qcNode->name];
         ch = j.choice[qcNode->name];
     }
-    if (!rep || !src) return;
+    if (!rep || !src || j.running) return;
+    if (rep->source != src->name) {
+        app.message(qcNode->name + ": input changed, check the shot again before repairing");
+        return;
+    }
     qc::RepairOptions ro;
     ro.sourceNode = src->name;
     ro.dir = repairDir(app, qcNode->name);
@@ -320,7 +339,8 @@ void repair(App& app, Node* qcNode) {
     const std::string output = plan["output"].get<std::string>(), qcName = qcNode->name, srcName = src->name;
     auto names = std::make_shared<std::map<std::string, std::string>>();
     app.checkpoint();
-    app.edit([nodes, output, srcName, names, sx, sy, row](Comp& c) {
+    app.edit([nodes, output, srcName, names, sx, sy, row, &app, load = app.compLoads](Comp& c) {
+        if (app.compLoads != load) return;
         Node* S = c.find(srcName);
         if (!S) return;
         const std::vector<Node*> users = c.outputsOf(S);  // before the repairs: they move onto the repaired output
@@ -351,9 +371,7 @@ void repair(App& app, Node* qcNode) {
     {
         std::lock_guard<std::mutex> l(j.m);
         j.reports[qcName] = planned;
-        j.afters.erase(qcName);
         j.pendingAfter = qcName;
-        j.pendingSince = now();
         // the real names are known once the edit has run: kept by the pending step below
         j.repairOutput[qcName] = output;
         j.repairSource[qcName] = srcName;
@@ -387,6 +405,7 @@ ImVec4 sevColor(const std::string& s) { return s == "error" ? ImVec4(1, 0.42f, 0
 // UI thread, once per frame (from the panel): start the check of a repair once its nodes are in,
 // and set the measured grain.
 static void pollQC(App& app) {
+    syncQCComp(app);
     QCJob& j = job();
     std::string pending;
     std::map<std::string, double> grain;
@@ -402,8 +421,9 @@ static void pollQC(App& app) {
             g = j.regrainNode[node];
         }
         if (g.empty()) continue;
-        app.edit([g, amount](Comp& c) {  // part of the repair's undo step (no checkpoint)
-            if (Node* x = c.find(g)) {
+        app.edit([g, amount, &app, load = app.compLoads](Comp& c) {  // part of the repair's undo step
+            if (app.compLoads != load) return;
+            if (Node* x = c.find(g); x && x->type == "Grain") {
                 x->params.data["intensity"] = json::array({amount, amount, amount});
                 x->paramsChanged();
             }
@@ -549,6 +569,7 @@ void drawQCPanel(App& app, UiState& ui, Node* n) {
         ImGui::TextDisabled("(%s is busy)", jobNode.c_str());
     }
     if (!error.empty() && !mine) ImGui::TextColored(ImVec4(1, 0.45f, 0.35f, 1), "%s", error.c_str());
+    if (rep && rep->source != src->name && plate == src->name) rep.reset();
     if (!rep) {
         ImGui::TextDisabled("Results show here: click one to go to its frame.");
         return;

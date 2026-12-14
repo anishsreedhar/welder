@@ -85,6 +85,8 @@ Coordinates are pixels from the bottom-left corner, as everywhere in Welder.
 
 ## Repairs (`--fix`, `--render`)
 
+Repaired sequences use float EXR. Each repair that needs masks gets a separate folder so earlier repairs keep their masks.
+
 ```
 welder qc plate.####.exr --fix                     # write a repair comp to check in the editor
 welder qc plate.####.exr --render --html qc.html   # ...and render it, then check the repaired frames

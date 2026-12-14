@@ -6,7 +6,7 @@ pull-based tiled rendering, OpenFX plugins, and a translator that imports .nk sc
 <details>
 <summary><strong>PFX studio build — Welder 0.2.6 / PFX Build 003</strong></summary>
 
-This fork is upstream Welder 0.3.2 plus the studio changes below. Launch it with `Welder.bat`;
+This fork integrates upstream Welder 0.3.2 with the studio changes below. Launch it with `Welder.bat`;
 `Build Welder.bat` builds and packages it into `dist\Welder`. Help > Check for Updates and
 Report a Bug use this build's own repository (`WELDER_GITHUB_REPO`).
 
@@ -99,7 +99,7 @@ updates per second.
 
 ## Download (public beta)
 
-**Welder 0.3.2** is the current public test build. Get it from the
+The upstream public test build is **Welder 0.3.2**. Get it from the
 [Releases page](https://github.com/weldereffects/welder/releases).
 
 | Platform | Download | Needs |

@@ -238,6 +238,15 @@ int main() {
         CHECK(r.rebuilt == std::vector<long>({1006, 1007}));
         for (auto& i : r.issues) CHECK(i.fixable);
         CHECK(r.repairedPattern.find("welder_qc_repair_test") != std::string::npos);
+        ro.platePattern = "/plates/shot.####.dpx";
+        const auto retry = qc::planRepair(r, ro);
+        auto maskFile = [](const json& plan) {
+            for (const auto& node : plan.at("nodes"))
+                if (node.at("name") == "Read_pixel_mask") return node.at("params").at("file").get<std::string>();
+            return std::string{};
+        };
+        CHECK(!maskFile(retry).empty() && maskFile(retry) != maskFile(comp));
+        CHECK(std::filesystem::path(r.repairedPattern).filename() == "shot.####.exr");
         std::filesystem::remove_all(ro.dir);
     }
 

@@ -269,11 +269,11 @@ bool exportUsdGeometry(const json& job, const std::string& part, std::string* er
             if (!writeTransforms(camera, data.at("frames"), offset, true)) throw std::runtime_error("Could not author USD camera transform");
             for (const auto& [frame, key] : data.at("frames").items()) {
                 const auto time = usd::UsdTimeCode(std::stod(frame) + offset);
-                const float near = key.at("near");
+                const float nearClip = key.at("near");
                 if (!camera.CreateFocalLengthAttr().Set(key.at("focal").get<float>() / 100.0f, time) ||
                     !camera.CreateHorizontalApertureAttr().Set(key.at("haperture").get<float>() / 100.0f, time) ||
                     !camera.CreateVerticalApertureAttr().Set(key.at("vaperture").get<float>() / 100.0f, time) ||
-                    !camera.CreateClippingRangeAttr().Set(usd::GfVec2f(near, 1000000.0f), time))
+                    !camera.CreateClippingRangeAttr().Set(usd::GfVec2f(nearClip, 1000000.0f), time))
                     throw std::runtime_error("Could not author USD camera properties");
             }
         }

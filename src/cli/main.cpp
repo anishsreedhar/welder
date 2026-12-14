@@ -31,6 +31,7 @@
 #include "../core/NetPath.h"
 #include "../core/Engine.h"
 #include "../core/FrameList.h"
+#include "../core/FileSave.h"
 #include "../core/Mcp.h"
 #include "../core/NkExport.h"
 #include "../core/ScriptApi.h"
@@ -763,7 +764,7 @@ int cmdQc(int argc, char** argv) {
         ro.platePattern = fs::absolute(pos[0]).lexically_normal().string();
         if (ro.dir.empty()) ro.dir = (fs::path(ro.platePattern).parent_path() / "qc_repair").string();
         ro.dir = fs::absolute(ro.dir).lexically_normal().string();
-        if (fs::path(ro.dir) == fs::path(ro.platePattern).parent_path()) {
+        if (savefile::samePath(ro.dir, fs::path(ro.platePattern).parent_path().string())) {
             std::cerr << "--fix-dir is the plate's own folder: the repaired frames would overwrite the originals\n";
             return 2;
         }
