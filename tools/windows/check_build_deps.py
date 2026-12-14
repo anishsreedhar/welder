@@ -147,6 +147,13 @@ def ocio_sdk(cache):
             prefix = m.group(1) if m else None
         if not Path(cfg_dir).is_dir():
             return f"OpenColorIO_DIR={cfg_dir}", prefix, version, "OpenColorIO_DIR no longer exists"
+        if not prefix:
+            # A standard CMake export computes its prefix from its own location: the config sits in
+            # <prefix>/lib/cmake/OpenColorIO or (vcpkg) <prefix>/share/opencolorio.
+            for up in (Path(cfg_dir).parent.parent, Path(cfg_dir).parent.parent.parent):
+                if any(Path(up, "bin").glob("OpenColorIO*.dll")):
+                    prefix = str(up)
+                    break
         return f"OpenColorIO_DIR={cfg_dir}", prefix, version, None
     static = cache.get("STRATA_OCIO_DIR", "")
     if not unset(static):
@@ -179,7 +186,7 @@ def check(cache, build_dir, source_dir, rife_dir, report):
 
     # OpenColorIO
     src, prefix, version, problem = ocio_sdk(cache)
-    dll_ok = bool(prefix) and any(Path(prefix, "bin").glob("OpenColorIO*.dll")) if prefix else False
+    dll_ok = bool(prefix) and any(Path(prefix, "bin").glob("OpenColorIO*.dll"))
     if src.startswith("STRATA_OCIO_DIR"):
         dll_ok = True  # static build: nothing to stage
     done("ocio", CAPABILITIES[0][1], True, problem is None and dll_ok, src, version, "STRATA_HAVE_OCIO",
@@ -193,7 +200,8 @@ def check(cache, build_dir, source_dir, rife_dir, report):
     ff_ver = None
     if ff_ok:
         inc = Path(ff, "include")
-        codec = header_define(inc / "libavcodec/version_major.h", ["LIBAVCODEC_VERSION_MAJOR"])
+        codec = (header_define(inc / "libavcodec/version_major.h", ["LIBAVCODEC_VERSION_MAJOR"])
+                 or header_define(inc / "libavcodec/version.h", ["LIBAVCODEC_VERSION_MAJOR"]))  # FFmpeg < 6
         minor = header_define(inc / "libavcodec/version.h", ["LIBAVCODEC_VERSION_MINOR"])
         ff_ver = f"libavcodec {codec}.{minor}" if codec and minor else None
     done("ffmpeg", CAPABILITIES[1][1], True, ff_ok, f"STRATA_FFMPEG_DIR={ff}" if ff else "", ff_ver,
