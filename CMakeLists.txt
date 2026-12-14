@@ -95,6 +95,8 @@ add_library(strata_core STATIC
   src/io/MovieIO.cpp
   src/io/OiioIO.cpp
   src/io/Compare.cpp
+  src/io/QC.cpp
+  src/io/QCRepair.cpp
   src/core/Process.cpp
   src/core/LocalSocket.cpp
   src/core/ScriptApi.cpp
@@ -187,6 +189,7 @@ add_library(strata_core STATIC
   src/nodes/GlowNodes.cpp
   src/nodes/PrecompNode.cpp
   src/nodes/UtilityNodes.cpp
+  src/nodes/QCNodes.cpp
   src/ofx/OfxHost.cpp)
 target_include_directories(strata_core PUBLIC src)
 target_link_libraries(strata_core PUBLIC strata_thirdparty strata_openexr strata_alembic Threads::Threads ${CMAKE_DL_LIBS})
@@ -556,6 +559,9 @@ add_test(NAME engine COMMAND welder_tests)
 add_executable(welder_exr_tests tests/exr_tests.cpp)
 target_link_libraries(welder_exr_tests PRIVATE strata_core)
 add_test(NAME exr COMMAND welder_exr_tests)
+add_executable(welder_qc_tests tests/qc_tests.cpp)
+target_link_libraries(welder_qc_tests PRIVATE strata_core)
+add_test(NAME qc COMMAND welder_qc_tests)
 add_executable(welder_colorcorrect_tests tests/colorcorrect_tests.cpp)
 target_link_libraries(welder_colorcorrect_tests PRIVATE strata_core)
 add_test(NAME colorcorrect COMMAND welder_colorcorrect_tests)
@@ -677,6 +683,7 @@ if(STRATA_BUILD_UI)
     src/ui/Hotkeys.cpp
     src/ui/Keymap.cpp
     src/ui/ShufflePanel.cpp
+    src/ui/QCPanel.cpp
     src/ui/RotoTool.cpp
     src/ui/TrackerTool.cpp
     src/ui/PlanarTool.cpp

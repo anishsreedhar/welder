@@ -7,8 +7,11 @@
 //   welder python <script.py> [--comp shot.weld] [--python exe] [script args...] [-- more script args]
 //   welder mcp    [--headless] [--comp shot.weld] [--http port]   (an MCP server: core/Mcp.h)
 //   welder compare <test> <reference> [-f frames] [--tolerance t] [--fail-percent p] [--diff d.####.exr] [--json r.json]
+//   welder qc <plate.####.exr> | --comp <comp.weld> --node <Node>  [-f frames] [--html r.html] [--json r.json]
 //   strata types
 //   strata ofx-list [plugin paths...]
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -33,6 +36,9 @@
 #include "../core/ScriptApi.h"
 #include "../io/Compare.h"
 #include "../io/ImageIO.h"
+#include "../io/QC.h"
+#include "../io/QCRepair.h"
+#include "../nodes/NodeUtils.h"
 #include "../ofx/OfxHost.h"
 
 using namespace strata;
@@ -55,6 +61,11 @@ void usage() {
                  "  welder mcp    [--headless] [--comp shot.weld] [--http port]   (MCP server for AI clients, docs/MCP.md)\n"
                  "  welder compare <test> <reference> [-f 1001-1100] [--tolerance 0.002] [--fail-percent 0] [--channels R,G,B,A]\n"
                  "                 [--diff diff.####.exr] [--json report.json] [-q]   (image / sequence regression check: docs/NK_COMPARE.md)\n"
+                 "  welder qc     <plate.####.exr> [-f 1001-1100] [--html report.html] [--json report.json] [-q]\n"
+                 "  welder qc     --comp <comp.weld> --node <Node> [-f 1001-1100] [...]   (plate / render QC: docs/QC.md)\n"
+                 "                 [--flicker 3] [--soft 30] [--noise 40] [--blocking 1.35] [--clip 0.5] [--outlier 4] [--negatives-are-errors]\n"
+                 "                 [--colorspace ACEScg] [--fps 24] [--range 1001-1100]   (what the shot should be)\n"
+                 "                 [--fix [--render] [--fix-dir dir] [--rife] [--no-fix flicker,hot_pixel,...] [--fix-negatives]]   (repair comp)\n"
                  "  welder types\n"
                  "  welder ofx-list [dir ...]   (also searches $OFX_PLUGIN_PATH)\n";
 }
@@ -565,6 +576,261 @@ int cmdCompare(int argc, char** argv) {
     return unreadable ? 2 : failed ? 1 : 0;
 }
 
+// The frame numbers of a "name.####.ext" / "name.%04d.ext" sequence that exist on disk (sorted).
+std::vector<long> findSequenceFrames(const std::string& pattern) {
+    namespace fs = std::filesystem;
+    std::vector<long> found;
+    const fs::path p(pattern);
+    const std::string name = p.filename().string();
+    std::string prefix, suffix;
+    size_t hash = name.find('#');
+    if (hash != std::string::npos) {
+        size_t end = hash;
+        while (end < name.size() && name[end] == '#') ++end;
+        prefix = name.substr(0, hash);
+        suffix = name.substr(end);
+    } else {
+        size_t pc = name.find('%');
+        size_t d = pc == std::string::npos ? pc : name.find('d', pc);
+        if (d == std::string::npos) return found;
+        prefix = name.substr(0, pc);
+        suffix = name.substr(d + 1);
+    }
+    const fs::path dir = p.has_parent_path() ? p.parent_path() : fs::path(".");
+    std::error_code ec;
+    for (auto& entry : fs::directory_iterator(dir, ec)) {
+        const std::string f = entry.path().filename().string();
+        if (f.size() <= prefix.size() + suffix.size() || f.compare(0, prefix.size(), prefix) != 0 ||
+            f.compare(f.size() - suffix.size(), suffix.size(), suffix) != 0)
+            continue;
+        const std::string mid = f.substr(prefix.size(), f.size() - prefix.size() - suffix.size());
+        if (mid.empty() || !std::all_of(mid.begin(), mid.end(), [](char c) { return std::isdigit((unsigned char)c) || c == '-'; })) continue;
+        try { found.push_back(std::stol(mid)); } catch (...) {}
+    }
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
+// The repair comp's Regrain intensity, measured (qc::calibrateRegrain), written into the comp file.
+void calibrateRegrain(const qc::Report& report, const qc::Options& o) {
+    if (report.rebuilt.empty()) return;
+    auto comp = load(report.repairComp);
+    Node* g = comp->find("Regrain");
+    if (!g) return;
+    Engine e(engineOpts(Args{}));
+    const double amount = qc::calibrateRegrain(e, g, report, o);
+    json c;
+    {
+        std::ifstream in(report.repairComp);
+        c = json::parse(in);
+    }
+    for (auto& n : c["nodes"])
+        if (n["name"] == "Regrain") n["params"]["intensity"] = json::array({amount, amount, amount});
+    std::ofstream out(report.repairComp);
+    out << c.dump(2) << "\n";
+    std::printf("regrain: grain intensity %.3f to match the shot\n", amount);
+}
+
+// Plate / render QC: bad values, flicker, repeated, soft or noisy frames, stuck pixels, blocking...
+int cmdQc(int argc, char** argv) {
+    std::vector<std::string> pos;
+    qc::Options o;
+    std::string frames, compPath, nodeName, jsonPath, htmlPath;
+    bool quiet = false, fix = false, render = false;
+    qc::RepairOptions ro;
+    for (int i = 2; i < argc; ++i) {
+        const std::string s = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) throw std::runtime_error("missing value for " + s);
+            return argv[++i];
+        };
+        if (s == "-f" || s == "--frames") frames = next();
+        else if (s == "--comp") compPath = next();
+        else if (s == "--node") nodeName = next();
+        else if (s == "--json") jsonPath = next();
+        else if (s == "--html") htmlPath = next();
+        else if (s == "--flicker") o.flickerPercent = std::stod(next());
+        else if (s == "--soft") o.softPercent = std::stod(next());
+        else if (s == "--noise") o.noisePercent = std::stod(next());
+        else if (s == "--blocking") o.blockiness = std::stod(next());
+        else if (s == "--clip") o.clipPercent = std::stod(next());
+        else if (s == "--outlier") o.outlierRatio = std::stod(next());
+        else if (s == "--negatives-are-errors") o.negativesAreErrors = true;
+        else if (s == "--colorspace") o.expectColorspace = next();
+        else if (s == "--fps") o.expectFps = std::stod(next());
+        else if (s == "--range") {
+            double a = 0, b = -1;
+            if (!parseRange(next(), a, b)) throw std::runtime_error("bad --range (1001-1100)");
+            o.expectFirst = std::lround(a), o.expectLast = std::lround(b);
+        }
+        else if (s == "--fix") fix = true;
+        else if (s == "--render") fix = render = true;
+        else if (s == "--fix-dir") ro.dir = next();
+        else if (s == "--rife") ro.interpolator = "RIFE";
+        else if (s == "--no-fix") for (auto& c : split(next(), ',')) ro.skip.insert(c);
+        else if (s == "--fix-negatives") ro.fixNegatives = true;
+        else if (s == "-q" || s == "--quiet") quiet = true;
+        else pos.push_back(s);
+    }
+    const bool fromComp = !compPath.empty();
+    if (fromComp ? nodeName.empty() : pos.size() != 1) { usage(); return 2; }
+    if (fix && (fromComp || compare::framePath(pos[0], 1) == pos[0])) {
+        std::cerr << "--fix works on an image sequence (plate.####.exr): run qc on a Write's output to repair a render\n";
+        return 2;
+    }
+
+    std::vector<double> list;
+    std::unique_ptr<Comp> comp;
+    Node* node = nullptr;
+    if (fromComp) {
+        comp = load(compPath);
+        node = comp->find(nodeName);
+        if (!node) { std::cerr << "no node named " << nodeName << "\n"; return 2; }
+    }
+    if (!frames.empty()) {
+        std::string err;
+        if (!parseFrameList(frames, list, &err)) { std::cerr << "bad frame list: " << err << "\n"; return 2; }
+    } else if (fromComp) {
+        // the node's own frames (a Read's range), else the project's
+        double a = comp->firstFrame, b = comp->lastFrame;
+        if (auto r = nodeFrameRange(node)) a = r->first, b = r->second;
+        for (double f = a; f <= b; f += 1.0) list.push_back(f);
+    } else if (compare::framePath(pos[0], 1) == pos[0]) {
+        list.push_back(0);  // a single image
+    } else {
+        const std::vector<long> found = findSequenceFrames(pos[0]);
+        if (found.empty()) { std::cerr << "no frames found for " << pos[0] << " (give -f for the range)\n"; return 2; }
+        for (long f = found.front(); f <= found.back(); ++f) list.push_back((double)f);  // gaps show as missing
+    }
+
+    std::unique_ptr<Engine> engine;
+    if (fromComp) engine = std::make_unique<Engine>(engineOpts(Args{}));
+    const std::string source = fromComp ? compPath + " : " + nodeName : pos[0];
+    // Check `pattern` (or the comp node) at every frame of the list.
+    auto checkFrames = [&](const std::string& pattern, bool useComp) {
+    std::vector<qc::FrameStats> stats;
+    for (double f : list) {
+        const long fr = std::lround(f);
+        qc::FrameStats st;
+        st.frame = fr;
+        st.source = useComp ? nodeName : compare::framePath(pattern, fr);
+        auto t0 = std::chrono::steady_clock::now();
+        try {
+            if (useComp) {
+                const json md = node->metadata(f);
+                if (const std::string gone = qc::missingFile(md); !gone.empty()) throw std::runtime_error("missing file " + gone);
+                const Format fmt = node->format(*engine, f);
+                ImagePtr img = engine->renderRegion(node, f, fmt.box());
+                st = qc::analyzeFrame(*img, fmt, o);
+                qc::applyMetadata(st, md);
+            } else {
+                if (!std::filesystem::exists(st.source)) throw std::runtime_error("missing file " + st.source);
+                const ExrFile file = readImage(st.source);
+                st = qc::analyzeFrame(*file.image, file.format, o);
+                qc::applyMetadata(st, qc::metadataOf(file.attributes));
+            }
+            st.frame = fr;
+            st.source = useComp ? nodeName : compare::framePath(pattern, fr);
+        } catch (const std::exception& e) {
+            st.ok = false;
+            st.error = e.what();
+        }
+        if (!quiet) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (st.ok)
+                std::printf("frame %-6ld luma %.4f  sharp %.4f  noise %.5f  nan %lld  hot %lld  (%.0f ms)\n", fr, st.meanLuma,
+                            st.sharpness, st.noise, st.nan + st.inf, st.hotPixels, ms);
+            else
+                std::printf("frame %-6ld ERROR %s\n", fr, st.error.c_str());
+            std::fflush(stdout);
+        }
+        stats.push_back(std::move(st));
+    }
+    return stats;
+    };
+
+    qc::Report report = qc::buildReport(checkFrames(fromComp ? std::string() : pos[0], fromComp), source, o);
+    if (!quiet) std::printf("\n");
+    auto printIssues = [](const qc::Report& r) {
+        for (auto& i : r.issues)
+            std::printf("%-6s %-7s %-12s %s\n", i.allFrames ? "all" : std::to_string(i.frame).c_str(), i.severity.c_str(),
+                        i.check.c_str(), i.message.c_str());
+    };
+    printIssues(report);
+
+    if (fix && !report.issues.empty()) {
+        namespace fs = std::filesystem;
+        ro.platePattern = fs::absolute(pos[0]).lexically_normal().string();
+        if (ro.dir.empty()) ro.dir = (fs::path(ro.platePattern).parent_path() / "qc_repair").string();
+        ro.dir = fs::absolute(ro.dir).lexically_normal().string();
+        if (fs::path(ro.dir) == fs::path(ro.platePattern).parent_path()) {
+            std::cerr << "--fix-dir is the plate's own folder: the repaired frames would overwrite the originals\n";
+            return 2;
+        }
+        fs::create_directories(ro.dir);
+        const json repairComp = qc::planRepair(report, ro);
+        {
+            std::ofstream f(report.repairComp);
+            if (!f) { std::cerr << "cannot write " << report.repairComp << "\n"; return 2; }
+            f << repairComp.dump(2) << "\n";
+        }
+        calibrateRegrain(report, o);
+        std::printf("\nrepair plan (%s):\n", report.repairComp.c_str());
+        for (auto& i : report.issues)
+            std::printf("  %-6s %-12s %s %s\n", i.allFrames ? "all" : std::to_string(i.frame).c_str(), i.check.c_str(),
+                        i.fixable ? "->" : "!!", i.fix.c_str());
+        if (render) {
+            auto rc = load(report.repairComp);
+            Node* w = rc->find("Write_repaired");
+            if (!w) throw std::runtime_error("the repair comp has no Write_repaired");
+            Engine re(engineOpts(Args{}));
+            std::printf("\nrendering %s\n", report.repairedPattern.c_str());
+            w->beginExecute(re, list.front(), list.back());
+            try {
+                for (double f : list) {
+                    auto t0 = std::chrono::steady_clock::now();
+                    w->execute(re, f);
+                    if (!quiet)
+                        std::printf("frame %ld  %.0f ms\n", std::lround(f),
+                                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                    std::fflush(stdout);
+                }
+            } catch (...) {
+                w->finishExecute(false);
+                throw;
+            }
+            w->finishExecute(true);
+            std::printf("\nchecking the repaired frames\n");
+            auto after = std::make_shared<qc::Report>(qc::buildReport(checkFrames(report.repairedPattern, false), report.repairedPattern, o));
+            printIssues(*after);
+            qc::markAfter(report, *after);
+            report.after = after;
+            int fixed = 0;
+            for (auto& i : report.issues) fixed += i.after == "fixed";
+            std::printf("repairs: %d of %zu issue(s) fixed; repaired frames %s\n", fixed, report.issues.size(),
+                        after->pass() ? "PASS" : "FAIL");
+        }
+    }
+    if (!jsonPath.empty()) {
+        std::ofstream f(jsonPath);
+        if (!f) { std::cerr << "cannot write " << jsonPath << "\n"; return 2; }
+        f << report.toJson().dump(2) << "\n";
+    }
+    if (!htmlPath.empty()) {
+        std::ofstream f(htmlPath);
+        if (!f) { std::cerr << "cannot write " << htmlPath << "\n"; return 2; }
+        f << report.toHtml();
+    }
+    std::printf("%s%s: %zu frame(s), %d error(s), %d warning(s)\n", report.after ? "original " : "", report.pass() ? "PASS" : "FAIL",
+                report.frames.size(), report.errors, report.warnings);
+    if (report.after) {
+        std::printf("repaired %s: %d error(s), %d warning(s)  (%s)\n", report.after->pass() ? "PASS" : "FAIL", report.after->errors,
+                    report.after->warnings, report.repairedPattern.c_str());
+        return report.after->pass() ? 0 : 1;  // a repaired sequence that passes is a pass
+    }
+    return report.pass() ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -583,6 +849,7 @@ int main(int argc, char** argv) {
         if (cmd == "mcp") return cmdMcp(argc, argv);
         if (cmd == "stress") return stress::run(argc, argv, 2);
         if (cmd == "compare") return cmdCompare(argc, argv);
+        if (cmd == "qc") return cmdQc(argc, argv);
         Args a = parseArgs(argc, argv, 2);
         if (!a.pathMappings.empty()) {
             std::ifstream mappings(a.pathMappings);
