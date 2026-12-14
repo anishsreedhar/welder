@@ -23,3 +23,6 @@ CLAUDE.local.md
 *.pem
 *.p12
 hf_token
+
+# per-machine SDK locations for tools/windows/configure_build.ps1
+welder-build.local.json

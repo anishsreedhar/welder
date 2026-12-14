@@ -10,6 +10,8 @@ This fork integrates upstream Welder 0.3.2 with the studio changes below. Launch
 `Build Welder.bat` builds and packages it into `dist\Welder`. Help > Check for Updates and
 Report a Bug use this build's own repository (`WELDER_GITHUB_REPO`).
 
+For a reproducible native build that never touches `dist\Welder`, put the SDK locations in a git-ignored `welder-build.local.json` (format: `tools/windows/build-local.example.json`) and run `tools\windows\configure_build.ps1 [-Build]`. It stops before compiling when a required SDK is missing and records the commit, toolchain and SDKs in `build-info.json`; `tools/windows/check_build_deps.py` checks any configured build. `Build Welder.bat` now runs the same check and stops before copying into the package.
+
 **Nodes**
 
 - **Relight**: lights a CG render again from its normals and position passes (up to three
