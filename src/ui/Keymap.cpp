@@ -498,6 +498,7 @@ bool exportSettings(App& app, const std::string& path, std::string* err) {
             for (const char* k : {"recent_files", "cache_dir", "python_interpreter", "update_last_check", "update_skip", "update_found",
                                   "use_gpu", "mcp_enabled", "mcp_port", "mcp_allow_remote", "disk_cache_gb", "playback_cache_gb"})
                 s.erase(k);
+            if (s.contains("preferences") && s["preferences"].is_object()) s["preferences"].erase("blender_path");
             out["settings"] = s;
         }
     } catch (...) {
@@ -538,8 +539,15 @@ bool importSettings(App& app, const std::string& path, std::string* err) {
             if (in) s = json::parse(in);
         } catch (...) {
         }
+        const json ownBlender = s.contains("preferences") && s["preferences"].is_object() && s["preferences"].contains("blender_path")
+                                    ? s["preferences"]["blender_path"]
+                                    : json();
         for (auto& [k, v] : j["settings"].items())
             if (k.rfind("mcp_", 0) != 0 && k != "cache_dir" && k != "python_interpreter" && k != "recent_files") s[k] = v;
+        if (s.contains("preferences") && s["preferences"].is_object()) {  // this machine's Blender stays
+            if (ownBlender.is_null()) s["preferences"].erase("blender_path");
+            else s["preferences"]["blender_path"] = ownBlender;
+        }
         std::error_code ec;
         fs::create_directories(cfg, ec);
         if (!writeFileAtomic((cfg / "settings.json").string(), s.dump(2), err)) return false;

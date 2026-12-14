@@ -2329,7 +2329,11 @@ std::vector<NodeDef> build() {
                                           B("close_top", "close top", false), B("close_bottom", "close bottom", false)}),
                  "A cylinder along Y."});
     d.push_back({"ReadGeo", "3D",
-                 xform({Div("File"), File("file", "file"), InfoRow("readgeo", ""),
+                 xform({Div("File"), File("file", "file"),
+                        Tip(File("blender", "blender executable"),
+                            "Blender for Alembic, USD, FBX and glTF: blender.exe or its folder. Empty: Preferences > Scripting > "
+                            "Blender, then STRATA_BLENDER, then the usual install folders"),
+                        InfoRow("readgeo", ""),
                         Btn("readgeo_import", "Cameras and lights", "Camera and Light nodes for the cameras and lights in the file, animated"),
                         Same(Btn("readgeo_reload", "Reload", "Read the file again"))}),
                  "Reads a model, textured with its img input: OBJ (with its UVs), and through your Blender Alembic (.abc), USD "

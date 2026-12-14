@@ -4634,7 +4634,7 @@ void buttonAction(Ctx& c, const std::string& action) {
             return;
         }
         std::string err;
-        auto im = geoexchange::import(path, &err);
+        auto im = geoexchange::import(path, &err, c.node->params.str("blender", ""));
         if (!im) {
             c.app.message(c.node->name + ": " + err);
             return;
@@ -5832,20 +5832,28 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
                 }
             }
         }
-        if (n->type == "BlenderRender") {
+        if (n->type == "BlenderRender" || n->type == "ReadGeo" || n->type == "WriteGeo") {
             ImGui::Separator();
-            static std::string exe, hint = "\x01";
-            std::string h = getString(n, "blender", "");
-            if (h != hint) {  // looking for Blender walks a few folders: only when the knob changes
-                hint = h;
-                exe = blender::findBlender(h);
+            static std::string key = "\x01";
+            static blender::BlenderLookup found;
+            const std::string h = getString(n, "blender", "");
+            const char* env = std::getenv("STRATA_BLENDER");
+            const std::string k = h + "\n" + blender::preferredBlender() + "\n" + (env ? env : "");
+            if (k != key) {  // looking for Blender walks a few folders: only when where it's set changes
+                key = k;
+                found = blender::locateBlender(h);
             }
-            std::error_code ec;
-            bool ok = !exe.empty() && std::filesystem::exists(std::filesystem::path(exe), ec);
             ImGui::TextDisabled("Blender");
             ImGui::SameLine(kit::labelWidth());
-            if (ok) ImGui::TextWrapped("%s", exe.c_str());
-            else ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", exe.empty() ? "not found: install Blender 4.2+ or set the executable" : ("missing: " + exe).c_str());
+            if (!found.exe.empty()) ImGui::TextWrapped("%s (%s)", found.exe.c_str(), found.from.c_str());
+            else ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "not found: set the blender knob, Preferences > Scripting > Blender or STRATA_BLENDER, or install Blender 4.2+");
+            for (auto& s : found.skipped) {
+                ImGui::Dummy(ImVec2(0, 0));
+                ImGui::SameLine(kit::labelWidth());
+                ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "skipped: %s", s.c_str());
+            }
+        }
+        if (n->type == "BlenderRender") {
             std::string act = blender::activity();
             ImGui::TextDisabled("rendering");
             ImGui::SameLine(kit::labelWidth());

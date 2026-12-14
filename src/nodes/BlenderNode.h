@@ -26,9 +26,31 @@
 
 namespace strata::blender {
 
-// The Blender executable: `hint` if it exists, else $STRATA_BLENDER, else the
-// newest install in the usual places, else `blender` in PATH. "" if none.
+// Where Blender is looked for, in order:
+//   1. `hint`, the node's "blender" knob
+//   2. the Preferences path (setPreferredBlender; the editor sets it)
+//   3. $STRATA_BLENDER
+//   4. the newest install in the usual places (Program Files, LocalAppData, Steam; /Applications; ~ and /opt)
+//   5. `blender` in PATH
+// A path in 1-3 may name blender.exe, the folder holding it, or (with no folder) a program in PATH. One that
+// doesn't exist is skipped, and said so in `skipped`, so a stale knob never hides a working Blender.
+struct BlenderLookup {
+    std::string exe;                   // "" when none was found
+    std::string from;                  // "node", "preferences", "STRATA_BLENDER", "installed" or "PATH"
+    std::vector<std::string> skipped;  // e.g. "the node's blender path D:/x/blender.exe doesn't exist"
+};
+BlenderLookup locateBlender(const std::string& hint);
+// locateBlender(hint).exe
 std::string findBlender(const std::string& hint);
+// The Preferences path ("" = none). Safe to call from any thread.
+void setPreferredBlender(const std::string& path);
+std::string preferredBlender();
+// "<what> needs Blender, and none was found" with what was tried and how to set it.
+std::string notFoundMessage(const std::string& what, const BlenderLookup& l);
+// The skipped paths and what was used instead, for a node's status ("" when nothing was skipped).
+std::string skippedNote(const BlenderLookup& l);
+// Prints skippedNote once per distinct message to stderr (batch renders), prefixed with `who`.
+void warnSkipped(const std::string& who, const BlenderLookup& l);
 const char* bridgeScript();
 
 // Passes by the names the node's knobs use (depth normal vector position mist

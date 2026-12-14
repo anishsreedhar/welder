@@ -455,18 +455,25 @@ public:
         std::string p = params.str("file", "");
         return p.empty() || !comp ? p : comp->resolvePath(p);
     }
+    std::string blenderHint() const { return params.str("blender", ""); }
     // the file read through Blender (null for OBJ, or when it can't be read: err says why)
     std::shared_ptr<const geoexchange::Imported> imported(std::string* err) const {
         const std::string p = path();
         if (p.empty() || !geoexchange::viaBlender(p)) return nullptr;
-        return geoexchange::import(p, err);
+        return geoexchange::import(p, err, blenderHint());
+    }
+    // Why the last reading through Blender failed ("" when it didn't, or for OBJ): renders stop on it
+    // instead of leaving the geometry out.
+    std::string importError() {
+        std::lock_guard<std::mutex> l(importM_);
+        return importError_;
     }
     bool timeDependent() const override {
         if (GeoNode::timeDependent()) return true;
         const std::string p = path();
         if (p.empty() || !geoexchange::viaBlender(p)) return false;
         std::string err;
-        auto im = geoexchange::import(p, &err);
+        auto im = geoexchange::import(p, &err, blenderHint());
         return im && im->animated();
     }
     std::string meshKey() override {
@@ -478,12 +485,14 @@ public:
     Mesh build(double f, double, std::string* err) override {
         const std::string p = path();
         setInfo("");
+        setImportError("");
         if (p.empty()) return Mesh();
         if (geoexchange::viaBlender(p)) {
             setInfo("reading through Blender...");
-            auto im = geoexchange::import(p, err);
+            auto im = geoexchange::import(p, err, blenderHint());
             if (!im) {
                 setInfo("");
+                setImportError(err && !err->empty() ? *err : "couldn't read " + p);
                 return Mesh();
             }
             auto m = geoexchange::meshAt(*im, f, err);
@@ -512,8 +521,12 @@ private:
         std::lock_guard<std::mutex> l(infoM_);
         info_ = s;
     }
-    std::mutex infoM_;
-    std::string info_;
+    void setImportError(const std::string& s) {
+        std::lock_guard<std::mutex> l(importM_);
+        importError_ = s;
+    }
+    std::mutex infoM_, importM_;
+    std::string info_, importError_;
 };
 
 // Rough geometry from a CameraTracker's solved points (PointMesh.h).
@@ -654,6 +667,22 @@ public:
 std::shared_ptr<const Mesh> meshOf(Node* n, double frame, double aspect) {
     if (auto* g = dynamic_cast<GeoNode*>(n)) return g->mesh(frame, aspect);
     return nullptr;
+}
+
+std::string readGeoError(Node* n) {
+    std::set<Node*> seen;
+    std::vector<Node*> stack = {n};
+    while (!stack.empty()) {
+        Node* x = stack.back();
+        stack.pop_back();
+        if (!x || x->disabled() || !seen.insert(x).second || seen.size() > 10000) continue;
+        if (auto* r = dynamic_cast<ReadGeoNode*>(x)) {
+            const std::string e = r->importError();
+            if (!e.empty()) return r->name + ": " + e;
+        }
+        for (Node* in : x->inputs) stack.push_back(in);
+    }
+    return "";
 }
 
 std::string meshStatus(Node* n, double frame) {

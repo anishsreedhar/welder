@@ -89,14 +89,7 @@ bool runBlender(const std::string& exe, const std::vector<std::string>& args, co
     return true;
 }
 
-std::string noBlender(const std::string& what) {
-    return what + " needs Blender: install it from blender.org, or set STRATA_BLENDER (or the node's blender knob) to blender" +
-#ifdef _WIN32
-           std::string(".exe");
-#else
-           std::string();
-#endif
-}
+std::string noBlender(const std::string& what, const blender::BlenderLookup& l) { return blender::notFoundMessage(what, l); }
 
 }  // namespace
 
@@ -273,7 +266,7 @@ bool exportUsdGeometry(const json& job, const std::string& part, std::string* er
 
 std::shared_ptr<Imported> importFbxGeometry(const std::string& path, const std::string& dir);
 
-std::shared_ptr<const Imported> import(const std::string& path, std::string* err) {
+std::shared_ptr<const Imported> import(const std::string& path, std::string* err, const std::string& blenderHint) {
     std::error_code ec;
     if (!fs::is_regular_file(u8(path), ec)) {
         if (err) *err = "no such file: " + path;
@@ -311,11 +304,13 @@ std::shared_ptr<const Imported> import(const std::string& path, std::string* err
         return native;
     }
     if (!fs::exists(index, ec)) {
-        const std::string exe = blender::findBlender("");
+        const blender::BlenderLookup lookup = blender::locateBlender(blenderHint);
+        const std::string& exe = lookup.exe;
         if (exe.empty()) {
-            if (err) *err = noBlender("reading " + fs::path(u8(path)).extension().string());
+            if (err) *err = noBlender("reading " + fs::path(u8(path)).extension().string(), lookup);
             return nullptr;
         }
+        blender::warnSkipped(fs::path(u8(path)).filename().string(), lookup);
         fs::create_directories(dir, ec);
         const fs::path script = dir / "strata_geo_import.py";
         std::ofstream(script, std::ios::binary) << kStrataGeoImportScript;
@@ -500,14 +495,16 @@ public:
         if (ext_ != ".abc")
 #endif
         {
-            exe_ = blender::findBlender(params.str("blender", ""));
+            lookup_ = blender::locateBlender(params.str("blender", ""));
+            exe_ = lookup_.exe;
+            if (!exe_.empty()) blender::warnSkipped(name, lookup_);
 #ifdef STRATA_HAVE_ASSIMP
             if (ext_ != ".fbx")
 #endif
 #ifdef STRATA_HAVE_OPENUSD
             if (ext_ != ".usd" && ext_ != ".usda" && ext_ != ".usdc")
 #endif
-                if (exe_.empty()) throw RenderError(name + ": " + noBlender("WriteGeo"));
+                if (exe_.empty()) throw RenderError(name + ": " + noBlender("WriteGeo", lookup_));
         }
         dir_ = fs::path(u8(cacheDir("writegeo"))) / ("job_" + stamp());
         std::error_code ec;
@@ -522,6 +519,7 @@ public:
         std::lock_guard<std::mutex> l(m_);
         if (!begun_) throw RenderError(name + ": WriteGeo exports a range of frames: render it like a Write");
         geo::SceneData sd = input(0) ? geo::sceneOf(input(0), f, &e) : geo::SceneData();
+        if (const std::string bad = geo::readGeoError(input(0)); !bad.empty()) throw RenderError(name + ": " + bad);
         if (Node* c = input(1)) {
             bool have = false;
             for (auto& ci : sd.cameras) have = have || ci.node == c;
@@ -594,6 +592,7 @@ public:
         const fs::path job = dir_ / "job.json", script = dir_ / "strata_bridge.py", log = dir_ / "blender.log";
         fs::create_directories(fs::path(u8(out_)).parent_path(), ec);
         const std::string exe = exe_, out = out_, ext = ext_;
+        const blender::BlenderLookup lookup = lookup_;
         l.unlock();  // The export may take a while: the panel can still read the status.
         std::string err;
         bool done = false;
@@ -629,7 +628,7 @@ public:
             }
             if (!done) fs::remove(part, ec);
         } else if (exe.empty()) {
-            err = noBlender("Exporting this scene as " + ext);
+            err = noBlender("Exporting this scene as " + ext, lookup);
         } else {
             std::ofstream(job) << j.dump(1);
             std::ofstream(script, std::ios::binary) << blender::bridgeScript();
@@ -659,6 +658,7 @@ private:
     bool begun_ = false;
     double first_ = 1, last_ = 1;
     std::string out_, ext_, exe_, status_;
+    blender::BlenderLookup lookup_;
     fs::path dir_;
     std::vector<int> frames_;
     std::map<std::string, Obj> objects_;

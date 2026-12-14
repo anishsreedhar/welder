@@ -25,6 +25,7 @@
 #include "nodes/Retime.h"
 #include "nodes/Track.h"
 #include "nodes/Stabilize.h"
+#include "nodes/BlenderNode.h"
 
 #include <algorithm>
 #include <chrono>
@@ -438,6 +439,7 @@ void App::loadSettings() {
     setPlaybackCacheGB(playbackCacheGB);
     prefs::runtime()=preferenceSnapshot();
     applyPathSubstitutions(prefs::runtime());
+    blender::setPreferredBlender(preferences.value("blender_path", std::string()));
 }
 
 void App::setPlaybackCacheGB(double gb) {
@@ -534,6 +536,7 @@ json App::preferenceSnapshot() const {
 void App::applyPreferences(const json& values) {
     preferences=prefs::normalize(values);prefs::runtime()=preferences;const auto& p=preferences;
     applyPathSubstitutions(p);
+    blender::setPreferredBlender(p["blender_path"].get<std::string>());
     autosaveSecs=p["autosave_force"];maxPanels=p["max_panels"];
     themeName=p["theme"];themeChosen=true;uiScaleSetting=p["scale_mode"]=="manual"?std::clamp(p["ui_scale"].get<float>(),.5f,3.f):0;
     pythonInterpreter=p["python_interpreter"];runInitScript=p["python_run_init"];

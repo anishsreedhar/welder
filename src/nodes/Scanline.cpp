@@ -522,6 +522,7 @@ private:
         cam3d::Camera cam;
         if (auto c = cam3d::cameraAt(input(2), f)) cam = *c;
         auto objs = geo::geometryOf(this, f, &e);
+        if (const std::string bad = geo::readGeoError(input(1)); !bad.empty()) throw RenderError(name + ": " + bad);
         // for vectors: the same objects and camera a frame later and earlier
         std::vector<geo::Object> objN, objP;
         cam3d::Camera camN = cam, camP = cam;

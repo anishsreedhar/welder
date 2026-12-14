@@ -143,6 +143,10 @@ SceneData viewerScene(Comp& comp, Node* n, double frame, Engine* e);
 // Mesh of a geometry node (cached on the node). `aspect` = texture height / width (Card).
 std::shared_ptr<const Mesh> meshOf(Node* n, double frame, double aspect);
 
+// After gathering a scene from `n`: "ReadGeo1: <why>" for the first enabled ReadGeo upstream whose
+// reading through Blender failed (no Blender, or Blender couldn't read the file), else "". Renders and
+// exports stop on it rather than leave that geometry out without a word. OBJ files are not affected.
+std::string readGeoError(Node* n);
 // A geometry node's state for its panel: its error, or what it built ("120 points -> 190 triangles").
 std::string meshStatus(Node* n, double frame);
 // The node's mesh in world space as a Wavefront OBJ (with UVs and normals).

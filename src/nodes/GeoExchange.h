@@ -54,8 +54,9 @@ struct Imported {
 // Cache one native import frame. Importers call this in increasing frame order.
 bool cacheNativeFrame(Imported& result, const geo::Mesh& mesh, int frame, int objects);
 // The file read through Blender, from the cache when it has it (keyed by the file's path, size and
-// time). Runs Blender (waiting for it) the first time. Null with *err when it can't.
-std::shared_ptr<const Imported> import(const std::string& path, std::string* err);
+// time). Runs Blender (waiting for it) the first time, found by blender::locateBlender(blenderHint) (the
+// node's blender knob). Null with *err when it can't.
+std::shared_ptr<const Imported> import(const std::string& path, std::string* err, const std::string& blenderHint = "");
 // Forget the cached reading of `path` (ReadGeo's Reload).
 void forget(const std::string& path);
 // The mesh at `frame` (held at the first / last frame outside the file's range).
