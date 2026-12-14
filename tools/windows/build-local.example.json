@@ -1,0 +1,12 @@
+{
+  "_comment": "Copy to welder-build.local.json at the checkout root (Git ignores it), or point WELDER_BUILD_CONFIG at a shared copy, then run tools\\windows\\configure_build.ps1. Paths below are placeholders. Forward slashes avoid JSON escaping. Leave a setting out to use vcpkg (WELDER_VCPKG or ..\\vcpkg) or VULKAN_SDK detection.",
+  "cmake": {
+    "OpenColorIO_DIR": "C:/sdk/opencolorio-2.5.2/lib/cmake/OpenColorIO",
+    "STRATA_FFMPEG_DIR": "C:/sdk/ffmpeg-8.1-win64-lgpl-shared",
+    "STRATA_OIIO_DIR": "C:/sdk/openimageio-3.2.2",
+    "STRATA_NCNN_DIR": "C:/sdk/ncnn-20250916-windows-vs2022-shared/x64",
+    "GLSLANG_VALIDATOR": "C:/VulkanSDK/1.4.321.1/Bin/glslangValidator.exe",
+    "_optional": "STRATA_ABCCONVERT, STRATA_OPENUSD, STRATA_ASSIMP, CMAKE_PREFIX_PATH, pxr_DIR and assimp_DIR may also be set here."
+  },
+  "rife_models": "C:/sdk/rife-models"
+}

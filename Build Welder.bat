@@ -38,6 +38,17 @@ if exist "%SDK%\bin\*.dll" (
     "-DCMAKE_EXE_LINKER_FLAGS=/ENTRY:mainCRTStartup /STACK:16777216" %SDK_OPTIONS%
 if errorlevel 1 goto :failed
 
+rem A missing SDK only switches its feature off, and the steps below copy into the artist package.
+rem Stop here, before compiling or copying, unless every feature the PFX package ships is in.
+python.exe "%SOURCE%\tools\windows\check_build_deps.py" "%BUILD%" --source "%SOURCE%"
+if errorlevel 1 (
+    if defined WELDER_ALLOW_REDUCED_BUILD (
+        echo WELDER_ALLOW_REDUCED_BUILD is set: continuing without the features listed above.
+    ) else (
+        goto :depsFailed
+    )
+)
+
 "%CMAKE%" --build "%BUILD%" --parallel 8 --target welder_ui welder welder_manual
 if errorlevel 1 goto :failed
 
@@ -116,6 +127,14 @@ if errorlevel 1 exit /b 1
 xcopy "%SOURCE%\tools\python" "%~1\python" /E /I /Y /Q >nul
 if errorlevel 1 exit /b 1
 exit /b 0
+
+:depsFailed
+echo.
+echo Required libraries are missing, so dist\Welder was left unchanged. Install them with vcpkg (see
+echo above), or use tools\windows\configure_build.ps1 with SDK locations in welder-build.local.json.
+echo To package a reduced build anyway, set WELDER_ALLOW_REDUCED_BUILD=1 and run this again.
+pause
+exit /b 1
 
 :missingTools
 echo Visual Studio 2022 or Build Tools with the Desktop development with C++ workload is required.
