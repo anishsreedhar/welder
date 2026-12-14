@@ -4,8 +4,8 @@
   continue while a required SDK is missing. Nothing is ever copied into a package.
 
 .DESCRIPTION
-  Uses the configuration of PFX Build 003: Visual Studio 2022, x64, CMake's default MSVC flags,
-  a 16 MB main-thread stack. SDK locations come, in this order, from:
+  Uses the configuration of PFX Build 003: Visual Studio 2022, x64, MSVC flags plus
+  _USE_MATH_DEFINES and /utf-8 (as Build Welder.bat passes), a 16 MB main-thread stack. SDK locations come, in this order, from:
 
     1. the settings file given with -Config;
     2. the file named by the WELDER_BUILD_CONFIG environment variable (e.g. a studio-wide file
@@ -252,7 +252,10 @@ else { Stop-Build 'Python 3 was not found for the dependency check (pass -Python
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 $configureLog = Join-Path $BuildDir 'configure.log'
 Remove-Item -LiteralPath $configureLog -ErrorAction SilentlyContinue
+# The sources use M_PI and UTF-8 literals: MSVC needs _USE_MATH_DEFINES and /utf-8, as Build Welder.bat
+# passes. Build 003's cache lacks them (they reached its compiler from outside the cache), so set them here.
 $cmakeArgs = @('-S', $Source, '-B', $BuildDir, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+    '-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /GR /EHsc /D_USE_MATH_DEFINES /utf-8',
     '-DCMAKE_EXE_LINKER_FLAGS=/machine:x64 /STACK:16777216')
 foreach ($name in $settings.Keys) { $cmakeArgs += "-D$name=$($settings[$name].Value)" }
 Write-Host ''

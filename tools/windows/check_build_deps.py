@@ -167,6 +167,13 @@ def check(cache, build_dir, source_dir, rife_dir, report):
     defs = compiled_definitions(build_dir)
     report.notes.append(f"Generator: {cache.get('CMAKE_GENERATOR', '?')}")
     report.notes.append(f"Compiled-in features: {', '.join(sorted(defs)) or 'none found'}")
+    if "Visual Studio" in cache.get("CMAKE_GENERATOR", "") or "cl.exe" in cache.get("CMAKE_CXX_COMPILER", "").lower():
+        flags = cache.get("CMAKE_CXX_FLAGS", "")
+        missing = [f for f in ("/D_USE_MATH_DEFINES", "/utf-8") if f.lower() not in flags.lower()]
+        if missing:
+            report.warnings.append(f"CMAKE_CXX_FLAGS lacks {' and '.join(missing)}: the sources need them with MSVC, so "
+                                   "this build compiles only if they come from elsewhere (e.g. a CL environment "
+                                   "variable), and a fresh configure fails")
     pfx = cache.get("WELDER_PFX_BUILD")
     if pfx:
         report.notes.append(f"WELDER_PFX_BUILD={pfx}")
