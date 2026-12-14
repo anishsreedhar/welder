@@ -131,6 +131,13 @@ public:
 // TimeWarp: `lookup` (animate it) is the input frame shown at each frame.
 class TimeWarpNode : public TimeMapNode {
 public:
+    ChannelSet channels(Engine& e, double f) override {
+        // A QC repair can deliberately skip a missing frame. Query only the frames we sample.
+        ChannelSet channels;
+        for (const auto& sample : resolved(f))
+            channels = unionChannels(channels, e.channels(input(sample.input), sample.frame));
+        return channels.empty() ? rgbaChannels() : channels;
+    }
     std::vector<Src> sources(double f) const override {
         const double src = params.has("lookup") ? params.num("lookup", f, f) : f;
         return at(0, src, params.str("filter", "none"));

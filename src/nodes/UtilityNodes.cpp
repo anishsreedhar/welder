@@ -285,6 +285,7 @@ void registerSplineFlow();
 void registerToolkitNodes();
 void registerViewerNode();
 void registerColorExtraNodes();
+void registerChannelKeyNodes();
 void registerFilterExtraNodes();
 void registerTimeExtraNodes();
 void registerDrawExtraNodes();
@@ -296,6 +297,7 @@ void registerRelightNode();
 void registerDeepNodes();
 void registerGroupNodes();
 void registerCryptomatteNode();
+void registerQCNodes();
 namespace geo {
 void register3DNodes();
 }
@@ -355,6 +357,7 @@ void registerBuiltinNodes() {
     registerToolkitNodes();
     registerViewerNode();
     registerColorExtraNodes();
+    registerChannelKeyNodes();
     registerFilterExtraNodes();
     registerTimeExtraNodes();
     registerDrawExtraNodes();
@@ -367,6 +370,7 @@ void registerBuiltinNodes() {
     registerDeepNodes();
     registerGroupNodes();
     registerCryptomatteNode();
+    registerQCNodes();
 }
 
 }  // namespace strata
