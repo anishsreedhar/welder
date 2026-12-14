@@ -12,6 +12,8 @@ Report a Bug use this build's own repository (`WELDER_GITHUB_REPO`). The version
 
 For a reproducible native build that never touches `dist\Welder`, put the SDK locations in a git-ignored `welder-build.local.json` (format: `tools/windows/build-local.example.json`) and run `tools\windows\configure_build.ps1 [-Build]`. It stops before compiling when a required SDK is missing and records the commit, toolchain and SDKs in `build-info.json`; `tools/windows/check_build_deps.py` checks any configured build. `Build Welder.bat` now runs the same check and stops before copying into the package.
 
+To turn that build into a candidate package beside the live one, run `python tools\windows\stage_package.py <build folder> <new folder> --carry dist\Welder --python-from dist\Welder\python`. It stages into a folder that must not exist yet, from committed files only, with every DLL the executables import, the newest x64 Visual C++ runtime, and the ACES configs and SDK licences carried by name from the previous package. It then checks the package, starts the staged `welder.exe` with only Windows' folders on PATH, and writes `<folder>.manifest.json` with the commit, SDK versions, flags and a SHA-256 for every file.
+
 **Nodes**
 
 - **Relight**: lights a CG render again from its normals and position passes (up to three
