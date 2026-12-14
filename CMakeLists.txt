@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(welder VERSION 0.2.6 LANGUAGES C CXX)
+project(welder VERSION 0.3.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -213,7 +213,7 @@ target_compile_definitions(strata_core PUBLIC WELDER_GITHUB_REPO="${WELDER_GITHU
 set(WELDER_DISPLAY_VERSION "${WELDER_VERSION_FULL}")
 set(WELDER_FILE_BUILD 0)
 if(WELDER_GITHUB_REPO STREQUAL "anishsreedhar/welder")
-  set(WELDER_PFX_BUILD "003" CACHE STRING "PFX package build number")
+  set(WELDER_PFX_BUILD "004" CACHE STRING "PFX package build number")
   string(LENGTH "${WELDER_PFX_BUILD}" _pfx_build_digits)
   if(NOT WELDER_PFX_BUILD MATCHES "^[0-9]+$" OR _pfx_build_digits GREATER 9)
     message(FATAL_ERROR "WELDER_PFX_BUILD must contain a numeric build number of up to nine digits")
