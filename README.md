@@ -4,11 +4,11 @@ An open-source, node-based compositor in the classic node-based style: 32-bit fl
 pull-based tiled rendering, OpenFX plugins, and a translator that imports .nk scripts.
 
 <details>
-<summary><strong>PFX studio build — Welder 0.2.6 / PFX Build 003</strong></summary>
+<summary><strong>PFX studio build — Welder 0.3.2 / PFX Build 004</strong></summary>
 
 This fork integrates upstream Welder 0.3.2 with the studio changes below. Launch it with `Welder.bat`;
 `Build Welder.bat` builds and packages it into `dist\Welder`. Help > Check for Updates and
-Report a Bug use this build's own repository (`WELDER_GITHUB_REPO`).
+Report a Bug use this build's own repository (`WELDER_GITHUB_REPO`). The version is the upstream Welder release this fork has fully integrated, and the PFX build number counts every studio build without resetting (tags `pfx/<version>/build-<NNN>`); Builds 001 to 003 were labelled 0.2.6.
 
 **Nodes**
 

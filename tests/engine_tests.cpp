@@ -465,6 +465,13 @@ int main(int argc, char** argv) {
         CHECK(update::newestAfter(found, "pfx/0.2.6/build-001").version == "pfx/0.2.6/build-002");
         CHECK(update::newestAfter(found, "pfx/0.2.6/build-002").version.empty());
         CHECK(update::compareVersions("pfx/0.2.6/build-100", "pfx/0.2.7/build-001") < 0);
+        // PFX Build 004 took the integrated upstream release as its version (0.2.6 -> 0.3.2): earlier
+        // builds must still be offered it, and it must not be offered back to itself.
+        CHECK(update::compareVersions("pfx/0.2.6/build-003", "pfx/0.3.2/build-004") < 0);
+        std::vector<update::Release> renamed;
+        CHECK(update::parseReleases(R"([{"tag_name":"pfx/0.3.2/build-004"},{"tag_name":"pfx/0.2.6/build-002"}])", renamed));
+        CHECK(update::newestAfter(renamed, "pfx/0.2.6/build-003").version == "pfx/0.3.2/build-004");
+        CHECK(update::newestAfter(renamed, "pfx/0.3.2/build-004").version.empty());
     });
 #ifndef _WIN32
     test("update check: the checker fetches the list with curl (issue #85)", [] {
