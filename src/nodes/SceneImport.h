@@ -37,7 +37,7 @@ bool readFbx(const std::string& path, double fps, ImportedScene& out, std::strin
 // Reads the JSON the Blender importer writes (also the format of readViaBlender).
 bool readSceneJson(const json& j, ImportedScene& out, std::string* err);
 // Runs Blender (blender::findBlender) on an .abc / .fbx file and reads what it writes.
-bool readViaBlender(const std::string& path, ImportedScene& out, std::string* err);
+bool readViaBlender(const std::string& path, ImportedScene& out, std::string* err, const std::string& blenderHint = "");
 // The Blender script doing it (exposed for tests).
 const char* blenderImportScript();
 

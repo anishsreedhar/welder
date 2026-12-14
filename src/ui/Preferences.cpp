@@ -602,6 +602,10 @@ void page(Form &f, const std::string &p) {
         f.label = 120;
         f.text("python_interpreter", "Python interpreter", -1, true);
         f.check("python_run_init", "Run init.py at startup");
+        f.text("blender_path", "Blender", -1, true);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("blender.exe or its folder, for BlenderRender, ReadGeo and WriteGeo when their blender knob is empty.\n"
+                              "Then STRATA_BLENDER, the usual install folders and PATH. This machine's own: not exported.");
         f.section("MCP server");
         f.check("mcp_enabled", "Let AI clients drive Welder");
         f.number("mcp_port", "port", 1, 65535);

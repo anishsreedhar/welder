@@ -268,12 +268,14 @@ with open(dst, 'w') as fh:
 )PY";
 }
 
-bool readViaBlender(const std::string& path, ImportedScene& out, std::string* err) {
-    const std::string exe = blender::findBlender("");
+bool readViaBlender(const std::string& path, ImportedScene& out, std::string* err, const std::string& blenderHint) {
+    const blender::BlenderLookup lookup = blender::locateBlender(blenderHint);
+    const std::string& exe = lookup.exe;
     if (exe.empty()) {
-        if (err) *err = "reading Alembic needs Blender (install it, or set STRATA_BLENDER to blender's path)";
+        if (err) *err = blender::notFoundMessage("Reading Alembic", lookup);
         return false;
     }
+    blender::warnSkipped(std::filesystem::path(path).filename().string(), lookup);
     namespace fs = std::filesystem;
     fs::path dir = fs::path(cacheDir("scene-import"));
     std::error_code ec;

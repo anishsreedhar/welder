@@ -47,20 +47,29 @@ static double versionOf(const std::string& name) {
     return i == std::string::npos ? 0 : std::atof(name.c_str() + i);
 }
 
-std::string findBlender(const std::string& hint) {
-    std::error_code ec;
-    if (!hint.empty()) {
-        fs::path p = u8(hint);
-        if (fs::is_directory(p, ec)) {
+namespace {
+
+std::mutex gPreferredM;
+std::string gPreferred;
+
 #ifdef _WIN32
-            p /= "blender.exe";
+const char* const kBlenderExe = "blender.exe";
 #else
-            p /= "blender";
+const char* const kBlenderExe = "blender";
 #endif
-        }
-        return str(p);
-    }
-    if (const char* e = std::getenv("STRATA_BLENDER"); e && *e) return e;
+
+// A configured path: blender.exe itself, the folder holding it, or a bare program name found in PATH.
+std::string resolveConfigured(const std::string& value) {
+    std::error_code ec;
+    fs::path p = u8(value);
+    if (fs::is_directory(p, ec)) p /= kBlenderExe;
+    if (fs::is_regular_file(p, ec)) return str(p);
+    if (!p.has_parent_path()) return Process::findInPath(value);
+    return "";
+}
+
+std::string newestInstalled() {
+    std::error_code ec;
     std::vector<std::pair<double, fs::path>> found;
     auto scan = [&](const fs::path& dir, const char* exe) {
         if (!fs::is_directory(dir, ec)) return;
@@ -93,11 +102,76 @@ std::string findBlender(const std::string& hint) {
     for (const char* p : {"/snap/bin/blender", "/usr/bin/blender", "/usr/local/bin/blender"})
         if (fs::is_regular_file(p, ec)) found.emplace_back(0.5, p);
 #endif
-    std::string inPath = Process::findInPath("blender");
-    if (!inPath.empty()) found.emplace_back(0.6, inPath);
     if (found.empty()) return "";
     std::stable_sort(found.begin(), found.end(), [](auto& a, auto& b) { return a.first > b.first; });
     return str(found.front().second);
+}
+
+}  // namespace
+
+BlenderLookup locateBlender(const std::string& hint) {
+    BlenderLookup l;
+    const char* env = std::getenv("STRATA_BLENDER");
+    const std::pair<const char*, std::string> configured[] = {
+        {"node", hint}, {"preferences", preferredBlender()}, {"STRATA_BLENDER", env ? env : ""}};
+    for (auto& [from, value] : configured) {
+        if (value.empty()) continue;
+        std::string exe = resolveConfigured(value);
+        if (!exe.empty()) {
+            l.exe = exe;
+            l.from = from;
+            return l;
+        }
+        const std::string what = std::string(from) == "node" ? "the node's blender path"
+                                 : std::string(from) == "preferences" ? "the Preferences Blender path"
+                                                                     : "STRATA_BLENDER";
+        std::error_code ec;
+        l.skipped.push_back(what + " " + value +
+                            (fs::is_directory(u8(value), ec) ? std::string(" has no ") + kBlenderExe : std::string(" doesn't exist")));
+    }
+    l.exe = newestInstalled();
+    if (!l.exe.empty()) {
+        l.from = "installed";
+        return l;
+    }
+    l.exe = Process::findInPath("blender");
+    if (!l.exe.empty()) l.from = "PATH";
+    return l;
+}
+
+std::string findBlender(const std::string& hint) { return locateBlender(hint).exe; }
+
+void setPreferredBlender(const std::string& path) {
+    std::lock_guard<std::mutex> lock(gPreferredM);
+    gPreferred = path;
+}
+
+std::string preferredBlender() {
+    std::lock_guard<std::mutex> lock(gPreferredM);
+    return gPreferred;
+}
+
+std::string notFoundMessage(const std::string& what, const BlenderLookup& l) {
+    std::string m = what + " needs Blender, and none was found";
+    for (auto& s : l.skipped) m += "; " + s;
+    return m + ". Set the node's blender knob, Preferences > Scripting > Blender, or STRATA_BLENDER to " + kBlenderExe +
+           " (or its folder), or install Blender from blender.org";
+}
+
+std::string skippedNote(const BlenderLookup& l) {
+    if (l.skipped.empty()) return "";
+    std::string m;
+    for (auto& s : l.skipped) m += (m.empty() ? "" : "; ") + s;
+    return l.exe.empty() ? m : m + "; using " + l.exe + " (" + l.from + ")";
+}
+
+void warnSkipped(const std::string& who, const BlenderLookup& l) {
+    const std::string note = skippedNote(l);
+    if (note.empty()) return;
+    static std::mutex m;
+    static std::set<std::string> said;
+    std::lock_guard<std::mutex> lock(m);
+    if (said.insert(who + note).second) std::fprintf(stderr, "warning: %s: %s\n", who.c_str(), note.c_str());
 }
 
 namespace {
@@ -433,16 +507,10 @@ private:
     }
 
     std::shared_ptr<Job> startJob(Engine& e, double f0) {
-        std::string exe = findBlender(params.str("blender", ""));
-        if (exe.empty())
-            throw RenderError(name + ": Blender wasn't found. Install it from blender.org or set the node's "
-                                     "\"blender\" knob (or STRATA_BLENDER) to blender" +
-#ifdef _WIN32
-                              std::string(".exe")
-#else
-                              std::string("")
-#endif
-            );
+        const BlenderLookup lookup = locateBlender(params.str("blender", ""));
+        if (lookup.exe.empty()) throw RenderError(name + ": " + notFoundMessage("BlenderRender", lookup));
+        warnSkipped(name, lookup);
+        const std::string exe = lookup.exe;
         fs::path root = blenderCacheRoot();
         std::error_code ec;
         fs::create_directories(root, ec);
@@ -506,6 +574,7 @@ private:
         if (input(1)) {
             std::vector<geo::SceneData> scenes;
             for (double g : keys) scenes.push_back(geo::sceneOf(input(1), g, &e));
+            if (const std::string bad = geo::readGeoError(input(1)); !bad.empty()) throw RenderError(name + ": " + bad);
             std::vector<std::vector<geo::Object>> per;
             for (auto& s : scenes) per.push_back(s.objects);
             const auto& first = per[1];

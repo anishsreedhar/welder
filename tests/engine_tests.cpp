@@ -11447,6 +11447,95 @@ Connections:  {
         CHECK(jobs == 1);  // frame 1 launched Blender for 1-3; frame 3 was then already there
         std::printf("    %d frames rendered by %d Blender launch(es)\n", exrs, jobs);
     });
+    test("Blender lookup: node knob, Preferences, STRATA_BLENDER, then installs; stale paths skipped and named; ReadGeo failures stop renders", [] {
+        namespace fs = std::filesystem;
+        auto setEnv = [](const char* k, const std::string& v) {
+#ifdef _WIN32
+            _putenv_s(k, v.c_str());
+#else
+            if (v.empty()) unsetenv(k);
+            else setenv(k, v.c_str(), 1);
+#endif
+        };
+        const char* oldEnvC = std::getenv("STRATA_BLENDER");
+        const std::string oldEnv = oldEnvC ? oldEnvC : "", oldPref = blender::preferredBlender();
+        const fs::path dir = fs::temp_directory_path() / "strata_blender_lookup";
+        fs::remove_all(dir);
+        for (const char* d : {"node", "prefs", "env", "empty"}) fs::create_directories(dir / d);
+#ifdef _WIN32
+        const char* exe = "blender.exe";
+#else
+        const char* exe = "blender";
+#endif
+        for (const char* d : {"node", "prefs", "env"}) std::ofstream(dir / d / exe) << "not really Blender";
+        const std::string missing = (dir / "gone" / exe).string();
+        auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+
+        setEnv("STRATA_BLENDER", (dir / "env" / exe).string());
+        blender::setPreferredBlender((dir / "prefs").string());
+        auto l = blender::locateBlender((dir / "node").string());  // the knob, as the folder holding blender.exe
+        CHECK(l.from == "node" && fs::path(l.exe) == dir / "node" / exe && l.skipped.empty());
+        l = blender::locateBlender((dir / "node" / exe).string());  // or blender.exe itself
+        CHECK(l.from == "node" && fs::path(l.exe) == dir / "node" / exe);
+        l = blender::locateBlender("");  // no knob: Preferences, over STRATA_BLENDER
+        CHECK(l.from == "preferences" && fs::path(l.exe) == dir / "prefs" / exe && l.skipped.empty());
+        l = blender::locateBlender(missing);  // a stale knob no longer hides a working Blender, and is named
+        CHECK(l.from == "preferences" && l.skipped.size() == 1);
+        CHECK(!l.skipped.empty() && has(l.skipped[0], "the node's blender path") && has(l.skipped[0], "doesn't exist"));
+        CHECK(has(blender::skippedNote(l), "using " + l.exe));
+        blender::setPreferredBlender((dir / "empty").string());  // a folder without Blender in it
+        l = blender::locateBlender(missing);
+        CHECK(l.from == "STRATA_BLENDER" && fs::path(l.exe) == dir / "env" / exe && l.skipped.size() == 2);
+        CHECK(l.skipped.size() == 2 && has(l.skipped[1], "Preferences") && has(l.skipped[1], "has no"));
+        setEnv("STRATA_BLENDER", missing);
+        l = blender::locateBlender(missing);  // then the usual install folders and PATH (whatever this machine has)
+        CHECK(l.skipped.size() == 3 && l.from != "node" && l.from != "preferences" && l.from != "STRATA_BLENDER");
+        const std::string msg = blender::notFoundMessage("WriteGeo", l);
+        CHECK(has(msg, "WriteGeo needs Blender") && has(msg, "STRATA_BLENDER " + missing) && has(msg, "Preferences"));
+        CHECK(blender::findBlender(missing) == l.exe);
+
+        // A ReadGeo whose file can't be read through Blender stops the render and says why; a missing OBJ
+        // still renders without its geometry, as before.
+        auto comp = [&](const std::string& file) {
+            json nodes = json::array({
+                {{"name", "Tex"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+                {{"name", "G"}, {"type", "ReadGeo"}, {"inputs", {"Tex"}}, {"params", {{"file", file}}}},
+                {{"name", "Cam"}, {"type", "Camera"}, {"params", {{"translate", {0, 0, 3}}}}},
+                {{"name", "R"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "G", "Cam"}}},
+            });
+            return Comp::fromJson({{"strata", 1}, {"format", {{"width", 32}, {"height", 18}}}, {"frame_range", {1, 1}}, {"nodes", nodes}}, dir);
+        };
+        auto renderError = [&](Comp& c) -> std::string {
+            try {
+                render(c, "R", 1);
+            } catch (const std::exception& e) {
+                return e.what();
+            }
+            return "";
+        };
+        {
+            auto c = comp((dir / "gone.usda").string());
+            const std::string e = renderError(*c);
+            CHECK(has(e, "R: G: no such file"));
+        }
+        {
+            auto c = comp((dir / "gone.obj").string());
+            CHECK(renderError(*c).empty());
+        }
+        if (l.exe.empty()) {  // nothing installed here: the not-found message reaches the render
+            std::ofstream(dir / "tri.usda") << "#usda 1.0\ndef Mesh \"Tri\"\n{\n    int[] faceVertexCounts = [3]\n"
+                                               "    int[] faceVertexIndices = [0,1,2]\n    point3f[] points = [(0,0,0),(1,0,0),(0,1,0)]\n}\n";
+            auto c = comp((dir / "tri.usda").string());
+            const std::string e = renderError(*c);
+            CHECK(has(e, "R: G: reading .usda needs Blender") && has(e, "STRATA_BLENDER " + missing));
+        } else {
+            std::printf("    (a Blender is installed at %s: the not-found render left out)\n", l.exe.c_str());
+        }
+        blender::setPreferredBlender(oldPref);
+        setEnv("STRATA_BLENDER", oldEnv);
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    });
     test("Tracker: sub-pixel, rotation and scale tracking; offsets; keyframes; transform modes", [] {
         // a textured image: soft blobs, drawn through a similarity transform (rotation / scale about c)
         auto scene = [](double dx, double dy, double rotDeg, double scl, int W, int H) {
