@@ -23,7 +23,6 @@ only Windows' own folders, so a DLL left out of bin\ fails here and not on an ar
 """
 import argparse
 import datetime
-import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -214,8 +213,9 @@ class Blobs:
         return data
 
     def close(self):
-        self.proc.stdin.close()
-        self.proc.wait()
+        if self.proc.poll() is None:
+            self.proc.stdin.close()
+            self.proc.wait()
 
 
 def welder_version(source):
@@ -404,13 +404,24 @@ def stage(a):
                              "(its stamp differs); leave --python-from out to make a fresh one")
 
     package.mkdir(parents=True)
-    s = Stager(package)
     blobs = Blobs(source)
+    try:
+        return fill(a, source, build, package, cache, outputs, commit, dirty, deps, sdks, runtime, runtime_version,
+                    runtime_where, title, label, carry_from, rife, bundler, stamp, blobs, report)
+    except BaseException:
+        print(f"error: staging stopped partway; delete {package} before staging into it again", file=sys.stderr)
+        raise
+    finally:
+        blobs.close()
+
+
+def fill(a, source, build, package, cache, outputs, commit, dirty, deps, sdks, runtime, runtime_version,
+         runtime_where, title, label, carry_from, rife, bundler, stamp, blobs, report):
+    s = Stager(package)
 
     # bin\: the executables, every DLL they load, the C++ runtime.
     for exe in ("welder_ui.exe", "welder.exe"):
         s.copy(outputs / exe, f"bin/{exe}", "build")
-    ffmpeg_bin = None
     if not unset(cache.get("STRATA_FFMPEG_DIR", "")):
         ffmpeg_bin = Path(cache["STRATA_FFMPEG_DIR"]) / "bin"
         for tool in FFMPEG_TOOLS:
@@ -479,8 +490,6 @@ def stage(a):
         raise StageError(f"no Welder-Manual.html in {build}; build the welder_manual target")
     s.copy(manual, "Welder-Manual.html", "build")
 
-    blobs.close()
-
     # Generated: the hand-installed models folders. (The example .nk's translation ships as committed.)
     before = set(p for p in package.rglob("*") if p.is_file())
     subprocess.run([sys.executable, str(source / "tools" / "make_model_folders.py"), str(package)], check=True)
@@ -504,6 +513,7 @@ def stage(a):
 
     # python\: the embedded runtime with requests and PySide6.
     if a.python_from:
+        donor = Path(a.python_from).resolve()
         bundler.stage(package / "python", stamp, source=donor)
         py_origin = f"python:{donor}"
     else:
