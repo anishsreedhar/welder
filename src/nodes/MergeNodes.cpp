@@ -387,6 +387,17 @@ public:
         int w = (int)std::floor(params.num("which", frame, 0) + 0.5);
         return std::clamp(w, 0, (int)inputs.size() - 1);
     }
+    // Query the selected input even when the first input is missing at this frame.
+    Node* selected(double frame) {
+        const int index = bypassed(frame) ? 0 : identityInput(frame);
+        return index < 0 ? nullptr : input(index);
+    }
+    Box dod(Engine& e, double frame) override { return e.dod(selected(frame), frame); }
+    ChannelSet channels(Engine& e, double frame) override { return e.channels(selected(frame), frame); }
+    Format format(Engine& e, double frame) override {
+        if (auto* source = selected(frame)) return source->format(e, frame);
+        return scaledFormat(comp ? comp->format : Format(), e.scale());
+    }
     void render(RenderArgs&, Image&) override {}
 };
 

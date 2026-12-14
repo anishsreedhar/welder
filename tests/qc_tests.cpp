@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <functional>
 #include <limits>
@@ -247,6 +248,22 @@ int main() {
         };
         CHECK(!maskFile(retry).empty() && maskFile(retry) != maskFile(comp));
         CHECK(std::filesystem::path(r.repairedPattern).filename() == "shot.####.exr");
+        // The editor uses the artist's existing Read, whose default is to fail on missing frames.
+        // Frame 2 is absent. Both the TimeWarp and the Switch must ask for frame 3 instead.
+        const auto folder = std::filesystem::path(ro.dir);
+        std::ofstream(folder / "plate.0003.ppm", std::ios::binary) << "P6\n2 1\n255\nabcdef";
+        const json nodes = json::array({
+            {{"name", "Plate"}, {"type", "Read"}, {"params", {{"file", (folder / "plate.####.ppm").string()},
+                {"first", 1}, {"last", 3}, {"origfirst", 1}, {"origlast", 3}}}},
+            {{"name", "Good"}, {"type", "TimeWarp"}, {"inputs", {"Plate"}}, {"params", {{"lookup", 3}}}},
+            {{"name", "Fixed"}, {"type", "Switch"}, {"inputs", {"Plate", "Good"}}, {"params", {{"which", 1}}}}
+        });
+        auto shot = Comp::fromJson({{"strata", 1}, {"nodes", nodes}}, ".");
+        Engine engine;
+        auto* fixed = shot->find("Fixed");
+        CHECK(fixed->format(engine, 2).width == 2);
+        CHECK(!engine.channels(fixed, 2).empty());
+        CHECK(!engine.dod(fixed, 2).empty());
         std::filesystem::remove_all(ro.dir);
     }
 
