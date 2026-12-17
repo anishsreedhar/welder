@@ -10,6 +10,17 @@ endif()
 
 find_package(Threads REQUIRED)
 
+# MSVC: the sources use M_PI and UTF-8 literals, and deep node graphs need more than the 1 MB default
+# main-thread stack (the tests overflow it). tools/windows/configure_build.ps1 and Build Welder.bat also
+# pass these as flags; setting them here lets a plain `cmake -S . -B build` build and pass its tests too.
+if(MSVC)
+  add_compile_definitions(_USE_MATH_DEFINES)
+  add_compile_options(/utf-8)
+  if(NOT CMAKE_EXE_LINKER_FLAGS MATCHES "/STACK:")
+    string(APPEND CMAKE_EXE_LINKER_FLAGS " /STACK:16777216")
+  endif()
+endif()
+
 # ---------------------------------------------------------------- OpenEXR (vendored, built as an external project)
 # Built with the same toolchain (so the Windows cross-build gets Windows libs).
 # Imath, libdeflate and OpenJPH come from third_party too: no network needed.
@@ -589,16 +600,16 @@ if(Python3_FOUND)
            COMMAND ${Python3_EXECUTABLE} tests/mcp_test.py $<TARGET_FILE:welder> --headless
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME ml_worker
-           COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_worker.py
+           COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_ml_worker.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME ml_learnfix
-           COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_learnfix.py
+           COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_ml_learnfix.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME ml_imagegen
-           COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_imagegen.py
+           COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_ml_imagegen.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME ml_corridorkey
-           COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_corridorkey.py
+           COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_ml_corridorkey.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME nk_importer
            COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_nk2strata.py

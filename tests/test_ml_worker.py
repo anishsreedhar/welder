@@ -7,6 +7,7 @@ back), the NeRF trainer / renderer, and the LTX task's windowing and
 control preprocessors with the 22B model replaced by a stand-in.
 """
 
+import importlib.util
 import json
 import math
 import os
@@ -26,6 +27,9 @@ try:
     HAVE = True
 except Exception:  # noqa: BLE001
     HAVE = False
+# The full ML environment (ml/setup-ml) has these; a Python with only numpy and torch skips the tests that need them.
+HAVE_AV = importlib.util.find_spec("av") is not None
+HAVE_ORT = importlib.util.find_spec("onnxruntime") is not None
 
 
 def write_job(home, key, task, params, inputs=None, cameras=None, files=None):
@@ -493,6 +497,7 @@ class WorkerTests(unittest.TestCase):
         mid = float(np.median(z))
         self.assertTrue(2 < mid < 9, mid)  # the scene is ~5 units from the cameras
 
+    @unittest.skipUnless(HAVE_AV, "needs av (ml/setup-ml installs it)")
     def test_ltx_windows_and_controls(self):
         from strata_ml.tasks import ltx
         # stand-in for the 22B model: returns the reference frames (at the canvas size the pipeline would give)
@@ -557,6 +562,7 @@ class WorkerTests(unittest.TestCase):
         finally:
             ltx.generate, ltx.get_pipeline = old_g, old_p
 
+    @unittest.skipUnless(HAVE_AV, "needs av (ml/setup-ml installs it)")
     def test_ltx_layout_style_and_loras(self):
         """Layout to Render: the style frame starts window 1, later windows start from the last one's frame,
         the user's LoRAs join the IC-LoRA, and the preset's recipe is two stages with the IC-LoRA on both."""
@@ -646,6 +652,7 @@ class WorkerTests(unittest.TestCase):
         finally:
             ltx.generate, ltx.get_pipeline = old_g, old_p
 
+    @unittest.skipUnless(HAVE_AV, "needs av (ml/setup-ml installs it)")
     def test_ltx_new_presets(self):
         """Outpaint paints where src has no alpha; pose uses DWPose's drawing; Ingredients windows are at least
         121 frames; SDR to HDR runs the HDR pipeline once and writes scene-linear values above 1."""
@@ -727,6 +734,7 @@ class WorkerTests(unittest.TestCase):
         finally:
             ltx.generate, ltx.get_pipeline, ltx.pose_frames, ltx.hdr_generate, ltx.get_hdr_pipeline = saved
 
+    @unittest.skipUnless(HAVE_ORT, "needs onnxruntime (ml/setup-ml installs it)")
     def test_dwpose_vendored(self):
         """The vendored DWPose formats and draws a skeleton (no ONNX models: the estimator is stubbed)."""
         from strata_ml.vendor.dwpose import dwpose as dw
