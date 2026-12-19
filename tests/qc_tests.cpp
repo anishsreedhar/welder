@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <string>
@@ -16,6 +17,9 @@
 #include "core/Engine.h"
 #include "io/QC.h"
 #include "io/QCRepair.h"
+#ifdef _MSC_VER
+#include <crtdbg.h>
+#endif
 
 using namespace strata;
 
@@ -104,6 +108,25 @@ void printIssues(const qc::Report& r) {
 }  // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep every line when a failure aborts the run
+    std::set_terminate([] {  // say which exception ended the run
+        try {
+            if (auto e = std::current_exception()) std::rethrow_exception(e);
+            std::fprintf(stderr, "terminate called without an exception\n");
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "uncaught exception: %s\n", e.what());
+        } catch (...) {
+            std::fprintf(stderr, "uncaught non-standard exception\n");
+        }
+        std::abort();
+    });
+#ifdef _MSC_VER
+    // A Debug CRT assertion goes to stderr instead of a dialog nobody sees in CI.
+    for (int k : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
+        _CrtSetReportMode(k, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile(k, _CRTDBG_FILE_STDERR);
+    }
+#endif
     std::printf("clean plate\n");
     {
         qc::Report r = run([](long f) { return plate(f); }, 1001, 1012);
@@ -251,9 +274,12 @@ int main() {
         // The editor uses the artist's existing Read, whose default is to fail on missing frames.
         // Frame 2 is absent. Both the TimeWarp and the Switch must ask for frame 3 instead.
         const auto folder = std::filesystem::path(ro.dir);
-        std::ofstream(folder / "plate.0003.ppm", std::ios::binary) << "P6\n2 1\n255\nabcdef";
+        {  // a 2x1 uncompressed TGA: a format every build reads natively (.ppm needs OpenImageIO)
+            const unsigned char tga[] = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 24, 0x20, 'a', 'b', 'c', 'd', 'e', 'f'};
+            std::ofstream(folder / "plate.0003.tga", std::ios::binary).write(reinterpret_cast<const char*>(tga), sizeof tga);
+        }
         const json nodes = json::array({
-            {{"name", "Plate"}, {"type", "Read"}, {"params", {{"file", (folder / "plate.####.ppm").string()},
+            {{"name", "Plate"}, {"type", "Read"}, {"params", {{"file", (folder / "plate.####.tga").string()},
                 {"first", 1}, {"last", 3}, {"origfirst", 1}, {"origlast", 3}}}},
             {{"name", "Good"}, {"type", "TimeWarp"}, {"inputs", {"Plate"}}, {"params", {{"lookup", 3}}}},
             {{"name", "Fixed"}, {"type", "Switch"}, {"inputs", {"Plate", "Good"}}, {"params", {{"which", 1}}}}

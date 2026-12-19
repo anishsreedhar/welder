@@ -149,6 +149,25 @@ jobs:
           name: windows
           path: "dist/*.zip"
 
+  windows-msvc:
+    # The Windows build artists run is MSVC, so build it natively and run every ctest suite. The job
+    # above cross-compiles with MinGW and runs no tests without Wine. This one leaves out the optional
+    # SDKs (OpenColorIO, FFmpeg, OpenImageIO, ncnn, Vulkan); it is here to catch faults that only MSVC shows.
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: configure
+        run: cmake -S . -B build -A x64 -DSTRATA_GPU=OFF  # the newest Visual Studio on the runner
+      - name: build
+        run: cmake --build build --config Release --parallel
+      - name: test
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 1800
+
   release:
     # Windows and Linux are enough to publish: a Mac build that fails or can't get a machine
     # (GitHub's Apple silicon runners are often short) doesn't hold the release back.
