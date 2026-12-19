@@ -162,7 +162,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSTRATA_GPU=OFF
+        run: cmake -S . -B build -A x64 -DSTRATA_GPU=OFF  # the newest Visual Studio on the runner
       - name: build
         run: cmake --build build --config Release --parallel
       - name: test
