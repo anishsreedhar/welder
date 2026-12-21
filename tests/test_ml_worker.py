@@ -30,6 +30,7 @@ except Exception:  # noqa: BLE001
 # The full ML environment (ml/setup-ml) has these; a Python with only numpy and torch skips the tests that need them.
 HAVE_AV = importlib.util.find_spec("av") is not None
 HAVE_ORT = importlib.util.find_spec("onnxruntime") is not None
+HAVE_NUMPY = importlib.util.find_spec("numpy") is not None
 
 
 def write_job(home, key, task, params, inputs=None, cameras=None, files=None):
@@ -867,6 +868,7 @@ class SplatRenderCrossCheck(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+@unittest.skipUnless(HAVE_NUMPY, "numpy not installed")
 class SingleWorker(unittest.TestCase):
     """#152: a second worker for the same ML home exits instead of fighting the first over the GPU."""
 
