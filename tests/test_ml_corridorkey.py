@@ -363,6 +363,7 @@ class CorridorKeyDownload(unittest.TestCase):
 class CorridorKeyFrameIO(unittest.TestCase):
     """The thread pool that writes the plates and reads the cutouts: order kept, errors not lost."""
 
+    @unittest.skipUnless(HAVE, "needs numpy and OpenCV")
     def test_map_keeps_order_and_submit_raises(self):
         from strata_ml.tasks.corridorkey import _Pool
         import time as _time
