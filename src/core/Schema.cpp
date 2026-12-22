@@ -2456,6 +2456,13 @@ std::vector<NodeDef> build() {
                       S_(Tip(I("max_iter", "max iterations", 100, 1, 100), "Most refinement steps per frame")),
                       S_(Tip(Log(F("epsilon", "epsilon / resolution", 0.01, 0.001, 1)), "A match is accepted once a step moves the pattern less than this (px)")),
                       S_(Tip(Log(F("max_error", "max_error", 0.2, 0.01, 1)), "A track stops when its error goes above this")),
+                      S_(Tip(B("fb_check", "check for jumps", true),
+                             "Track every step back to the frame before, to catch a track that lands on another feature that looks the same. "
+                             "Also catches a match that is suddenly much worse, or far from where the motion pointed")),
+                      S_(EnableIf(Tip(Log(F("fb_max_error", "backward error (px)", 1, 0.05, 20)), "How far off the way back may be before a step counts as a jump"), "fb_check=true")),
+                      S_(EnableIf(Tip(Width(C("on_jump", "on a jump", "stop", {"stop", "flag", "continue"}), 90),
+                                      "stop: the track ends on the frame before. flag: it carries on, and the frame is marked red. "
+                                      "continue: it carries on, and only the backward error is kept"), "fb_check=true")),
                       S_(Tip(B("clamp_footage", "clamp super-white, sub-zero footage", true), "Clamp the patterns to 0-1 before matching")),
                       S_(Tip(B("show_error_on_track_links", "show error on track paths", false), "Colour the track paths by error: green good, amber fair, red poor")),
                       S_(B("hide_progress_bar", "hide progress bar", false)),

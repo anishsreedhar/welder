@@ -1673,7 +1673,8 @@ int main(int argc, char** argv) {
             if (mode != "shot" && trackDone > 0 && frameCount == trackDone + 4 && tn)
                 for (auto& t : tn->params.data["tracks"])
                     for (auto& k : track::keysOf(t))
-                        std::printf("TRACK %s %g %.3f %.3f err %.5f%s\n", t.value("name", "").c_str(), k.frame, k.x, k.y, track::errorOf(k), k.user ? " key" : "");
+                        std::printf("TRACK %s %g %.3f %.3f err %.5f%s back %.3f%s\n", t.value("name", "").c_str(), k.frame, k.x, k.y, track::errorOf(k), k.user ? " key" : "", k.fb,
+                                    k.suspect != track::kFine ? " suspect" : "");
         }
         // STRATA_TEST_ROTOSEL: every point of the open roto's shapes selected (as Ctrl+A)
         if (std::getenv("STRATA_TEST_ROTOSEL") && !opt.screenshot.empty() && frameCount == 12)

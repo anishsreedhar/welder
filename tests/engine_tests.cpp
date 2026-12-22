@@ -11697,6 +11697,197 @@ Connections:  {
         }
     });
 
+    test("Tracker: a jump to a look-alike is caught (backward check, score drop, motion), steady and shaky tracks aren't", [] {
+        // Two identical crosses 34 px apart on a soft background, with fresh grain on every frame.
+        struct Shot {
+            std::vector<std::pair<double, double>> at;  // the first cross on each frame
+            int hideFrom = 1 << 30;                     // a card covers the first cross from this frame
+            double slide = 1e9;                         // px per frame the card slides on (1e9: it's there at once)
+            double grain = 0.01;
+            Image frame(int f) const {
+                const int W = 260, H = 200;
+                Image im(Box(0, 0, W, H), {"R", "G", "B", "A"});
+                std::mt19937 rng(1000 + f);
+                std::normal_distribution<double> noise(0, grain);
+                const auto [ax, ay] = at[f];
+                auto cross = [](double x, double y) {
+                    auto bar = [](double d, double half) { return std::clamp(half + 0.5 - std::fabs(d), 0.0, 1.0); };
+                    return std::max(bar(x, 8) * bar(y, 1.5), bar(y, 8) * bar(x, 1.5));
+                };
+                const double edge = f < hideFrom ? -1e9 : ax - 15 + std::min(30.0, slide * (f - hideFrom + 1));  // the card's right side
+                for (int y = 0; y < H; ++y)
+                    for (int x = 0; x < W; ++x) {
+                        const double u = x + 0.5 - ax, v = y + 0.5 - ay;
+                        double val = 0.3 + 0.03 * std::sin(u * 0.11) * std::cos(v * 0.07);
+                        val += 0.5 * std::max(cross(u, v), cross(u - 34, v - 3));
+                        if (std::fabs(v) < 15 && x + 0.5 > ax - 15 && x + 0.5 < edge) val = 0.12;
+                        float* o = im.px(x, y);
+                        o[0] = o[1] = o[2] = (float)(val + noise(rng));
+                        o[3] = 1;
+                    }
+                return im;
+            }
+        };
+        struct Run {
+            int recovered = 0;
+            int tracked = 0, suspectAt = -1, suspect = track::kFine;
+            double worstFb = 0, worstMiss = 0, lastError = 0;  // (px from the first cross)
+            double sameFb = -1;  // at the suspect step: the way back with the old pattern
+        };
+        // The editor's loop: search, check, carry on (stopping at the first suspect step when `stop`).
+        // (`forced`: on that frame the search picks the other cross, as it may by chance)
+        auto run = [](const Shot& shot, const track::Settings& s, bool stop, int forced = -1) {
+            const int n = 12, reach = 50;
+            Run r;
+            auto plane = [&](int f, double x, double y) {
+                const Image im = shot.frame(f);
+                return track::planeFrom(im, Box((int)std::floor(x) - reach - 4, (int)std::floor(y) - reach - 4, (int)std::ceil(x) + reach + 4, (int)std::ceil(y) + reach + 4), s);
+            };
+            auto [x, y] = shot.at[0];
+            track::Pattern pat = track::grabPattern(plane(0, x, y), x, y, {}, -n, -n, n, n);
+            track::Warp w;
+            track::History past;
+            for (int f = 1; f < (int)shot.at.size(); ++f) {
+                const track::Plane pl = plane(f, x, y);
+                track::StepResult m = track::trackStep(pl, pat, x, y, w, s);
+                if (forced == f) m = track::trackStep(track::planeFrom(shot.frame(f), Box((int)x + 14, (int)y - 25, (int)x + 58, (int)y + 25), s), pat, x + 34, y + 3, w, s);
+                r.lastError = m.error;
+                if (!m.ok || m.error > s.maxError) return r;
+                if (s.fbCheck) {
+                    const Image was = shot.frame(f - 1);
+                    auto previous = [&](const Box& b, track::Plane& out) { out = track::planeFrom(was, b, s); return true; };
+                    const track::Check c = track::checkStep(m, pl, previous, pat, x, y, w, reach, past, s);
+                    r.recovered += c.recovered;
+                    if (c.suspect != track::kFine && r.suspectAt < 0) {
+                        r.suspectAt = f;
+                        r.suspect = c.suspect;
+                        const auto back = track::trackStep(plane(f - 1, m.x, m.y), pat, m.x, m.y, w, s);
+                        r.sameFb = std::hypot(back.x - x, back.y - y);
+                        if (stop) return r;
+                    }
+                    r.worstFb = std::max(r.worstFb, c.fb);
+                    past.add(m.error, c.miss, m.x - x, m.y - y);
+                }
+                x = m.x;
+                y = m.y;
+                w = m.w;
+                ++r.tracked;
+                r.worstMiss = std::max(r.worstMiss, std::hypot(x - shot.at[f].first, y - shot.at[f].second));
+                if (track::shouldRegrab(s, m.error, 1)) pat = track::grabPattern(pl, x, y, w, -n, -n, n, n);
+            }
+            return r;
+        };
+        track::Settings s, off;
+        off.fbCheck = false;
+        Shot steady;
+        for (int f = 0; f < 24; ++f) steady.at.push_back({90 + 1.3 * f, 90 + 0.6 * f});
+        // the first cross disappears behind a card: without the check the track carries on, 34 px off, and nothing says so
+        Shot hidden = steady;
+        hidden.hideFrom = 12;
+        {
+            const Run a = run(hidden, off, true), b = run(hidden, s, true);
+            CHECK(a.tracked == 23 && a.worstMiss > 30 && a.lastError < 0.1);
+            CHECK(b.suspectAt == 12 && b.suspect == track::kJumped);
+            CHECK(b.worstMiss < 0.2);
+            CHECK(b.sameFb < 1);  // the way back with the old pattern calls it perfect
+            std::printf("    hidden at 12: unchecked ends %.1f px off (error %.3f); checked stops at %d (the old pattern's way back: %.2f px)\n", a.worstMiss,
+                        a.lastError, b.suspectAt, b.sameFb);
+        }
+        // both in sight and the search picks the wrong one: put right, on the first step too
+        for (int at : {1, 2, 9}) {
+            const Run a = run(steady, off, true, at), b = run(steady, s, true, at);
+            CHECK(a.worstMiss > 30);
+            CHECK(b.tracked == 23 && b.suspectAt < 0 && b.recovered >= 1 && b.worstMiss < 0.1);
+            std::printf("    wrong twin picked at %d: unchecked %.1f px off; checked %.3f px\n", at, a.worstMiss, b.worstMiss);
+        }
+        // the card slides over it: caught within two frames of leaving the cross, never 30 px off
+        for (double slide : {3.0, 6.0, 12.0}) {
+            Shot slid = hidden;
+            slid.slide = slide;
+            const Run a = run(slid, off, true), b = run(slid, s, true);
+            CHECK(b.worstMiss < 3);
+            std::printf("    card at %g px a frame: unchecked %.1f px off over %d frames; checked %.2f px off, stops at %d (%s)\n", slide, a.worstMiss, a.tracked,
+                        b.worstMiss, b.suspectAt, b.suspectAt < 0 ? "max_error" : track::suspectText(b.suspect));
+        }
+        // nothing hidden: no false alarms on a steady move, grainy or not, nor on a shaky one or a sudden move
+        {
+            Shot grainy = steady, shaky = steady, sudden = steady;
+            grainy.grain = 0.03;
+            std::mt19937 rng(7);
+            std::uniform_real_distribution<double> j(-9, 9);
+            for (auto& p : shaky.at) p = {p.first + j(rng), p.second + j(rng)};
+            Shot handheld = hidden;  // a little shake doesn't hide a jump
+            std::uniform_real_distribution<double> little(-1.5, 1.5);
+            for (auto& p : handheld.at) p = {p.first + little(rng), p.second + little(rng)};
+            const Run hh = run(handheld, s, true);
+            CHECK(hh.suspectAt == 12 && hh.suspect == track::kJumped && hh.worstMiss < 0.2);
+            for (size_t f = 14; f < sudden.at.size(); ++f) sudden.at[f].first += 18;
+            int alarms = 0;
+            for (int seed = 0; seed < 30; ++seed) {  // (more shakes than the one below)
+                Shot more = steady;
+                std::mt19937 r2(100 + seed);
+                for (auto& p : more.at) p = {p.first + j(r2), p.second + j(r2)};
+                alarms += run(more, s, true).suspectAt >= 0;
+            }
+            std::printf("    30 shaky shots: %d false alarm(s)\n", alarms);
+            CHECK(alarms == 0);
+            int i = 0;
+            for (const Shot& shot : {steady, grainy, shaky, sudden}) {
+                const Run a = run(shot, s, true);
+                if (a.suspectAt >= 0) std::printf("    false alarm at %d: %s\n", a.suspectAt, track::suspectText(a.suspect));
+                CHECK(a.suspectAt < 0 && a.tracked == 23);
+                CHECK(a.worstMiss < (i == 1 ? 0.2 : 0.1));
+                CHECK(a.worstFb < 0.3);
+                std::printf("    %s: %.3f px off at worst, backward error %.3f px at worst\n", std::array{"steady", "grainy", "shaky", "sudden move"}[i++], a.worstMiss, a.worstFb);
+            }
+        }
+        // the other two reasons, and that they need some history first
+        {
+            track::Settings t = s;
+            const Image im = steady.frame(0);
+            const auto [x, y] = steady.at[0];
+            const track::Plane pl = track::planeFrom(im, im.bounds, t);
+            const auto pat = track::grabPattern(pl, x, y, {}, -12, -12, 12, 12);
+            auto same = [&](const Box& b, track::Plane& out) { return track::cropPlane(pl, b, out); };
+            track::StepResult m;
+            m.ok = true;
+            m.x = x;
+            m.y = y;
+            m.error = 0.15;
+            track::History h;
+            CHECK(track::checkStep(m, pl, same, pat, x, y, {}, 50, h, t).suspect == track::kFine);
+            for (int k = 0; k < 14; ++k) h.add(0.01, 0.2, 0, 0);
+            CHECK(h.errors.size() == 10 && h.misses.size() == 10);
+            CHECK(track::checkStep(m, pl, same, pat, x, y, {}, 50, h, t).suspect == track::kScoreDrop);
+            m.error = 0.01;
+            CHECK(track::checkStep(m, pl, same, pat, x, y, {}, 50, h, t).suspect == track::kFine);
+            h.vx = -30;
+            CHECK(track::checkStep(m, pl, same, pat, x, y, {}, 50, h, t).suspect == track::kFarOff);
+            track::Plane part;
+            CHECK(!track::cropPlane(pl, Box(-5, 0, 10, 10), part) && track::cropPlane(pl, Box(3, 4, 13, 9), part));
+            CHECK(part.w == 10 && part.h == 5 && part.px(0, 0) == pl.px(3, 4));
+        }
+        // kept with the key (not on one placed by hand); older comps read as unchecked
+        {
+            track::Key k;
+            k.frame = 3;
+            k.fb = 2.5;
+            k.suspect = track::kJumped;
+            json t = {{"keys", json::array({json::array({1, 5, 5, 0.99, 0}), json::array({2, 5, 5, 0.99, 0, 1, 0.1, -0.1, 1})})}};
+            CHECK(track::keysOf(t)[0].fb == -1 && track::keysOf(t)[1].fb == -1 && track::keysOf(t)[1].b == 0.1);
+            track::setKey(t, k);
+            CHECK(t["keys"][0].size() == 5 && t["keys"][1].size() == 9 && t["keys"][2].size() == 11);
+            auto got = track::keyAt(t, 3);
+            CHECK(got && got->fb == 2.5 && got->suspect == track::kJumped && got->a == 1 && got->d == 1);
+            k.user = true;
+            track::setKey(t, k);
+            CHECK(track::keyAt(t, 3)->fb == -1 && track::keyAt(t, 3)->suspect == track::kFine);
+            const auto d = track::settingsOf(json::object()), o = track::settingsOf({{"fb_check", false}, {"fb_max_error", 2.5}, {"on_jump", "flag"}});
+            CHECK(d.fbCheck && d.fbMaxError == 1.0 && d.onJump == "stop");
+            CHECK(!o.fbCheck && o.fbMaxError == 2.5 && o.onJump == "flag");
+        }
+    });
+
     test("Brand: comp extensions, WELDER_* settings, the Strata-era settings folder", [] {
         CHECK(brand::isCompFile("a/shot_v001.weld") && brand::isCompFile("C:\\x\\OLD.STRATA") && !brand::isCompFile("a.nk"));
 #if !defined(_WIN32)

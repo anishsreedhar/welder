@@ -113,6 +113,8 @@ struct Here {
     double tx = 0, ty = 0, fx = 0, fy = 0;
     track::Warp w;
     double error = 0;
+    double fb = -1;
+    int suspect = track::kFine;
     bool key = false, user = false, filled = false;
 };
 std::optional<Here> hereOf(const json& t, double frame) {
@@ -126,6 +128,8 @@ std::optional<Here> hereOf(const json& t, double frame) {
     h.fy = h.ty + oy;
     h.w = {k->a, k->b, k->c, k->d};
     h.error = track::errorOf(*k);
+    h.fb = k->fb;
+    h.suspect = k->suspect;
     if (auto e = track::keyAt(t, frame)) {
         h.key = true;
         h.user = e->user;
@@ -134,8 +138,11 @@ std::optional<Here> hereOf(const json& t, double frame) {
     return h;
 }
 
-ImU32 errorColor(double e, double maxErr) {
-    const double r = maxErr > 0 ? e / maxErr : e;
+// By the worse of the match error (against max_error) and the backward error (against its limit).
+ImU32 errorColor(double e, double fb, int suspect, const track::Settings& s) {
+    double r = s.maxError > 0 ? e / s.maxError : e;
+    if (fb > 0) r = std::max(r, fb / s.fbMaxError);
+    if (suspect != track::kFine) r = 1;
     if (r < 0.25) return IM_COL32(90, 220, 100, 230);
     if (r < 0.6) return IM_COL32(240, 180, 60, 230);
     return IM_COL32(240, 70, 60, 230);
@@ -539,14 +546,15 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
         for (size_t k = 0; k + 1 < keys.size(); ++k) {
             if (keys[k + 1].frame - keys[k].frame > 1.5 && !(keys[k].user && keys[k + 1].user)) continue;  // a gap: not a path
             const bool est = keys[k].filled || keys[k + 1].filled;
-            const ImU32 c = est ? filledCol : showErr ? errorColor(track::errorOf(keys[k + 1]), settings.maxError) : base;
+            const ImU32 c = est ? filledCol : showErr ? errorColor(track::errorOf(keys[k + 1]), keys[k + 1].fb, keys[k + 1].suspect, settings) : base;
             dl->AddLine(S(keys[k].x, keys[k].y), S(keys[k + 1].x, keys[k + 1].y), c, sel ? 1.4f : 1.0f);
         }
         for (auto& k : keys) {
             const ImVec2 q = S(k.x, k.y);
             if (k.user) dl->AddRect(ImVec2(q.x - 3, q.y - 3), ImVec2(q.x + 3, q.y + 3), sel ? IM_COL32(255, 255, 255, 230) : IM_COL32(220, 220, 220, 140));
             else if (k.filled) dl->AddCircle(q, 2.0f, filledCol);
-            else if (sel || showErr) dl->AddCircleFilled(q, 1.6f, showErr ? errorColor(track::errorOf(k), settings.maxError) : base);
+            else if (sel || showErr) dl->AddCircleFilled(q, 1.6f, showErr ? errorColor(track::errorOf(k), k.fb, k.suspect, settings) : base);
+            if (k.suspect != track::kFine) dl->AddCircle(q, 5.0f, IM_COL32(240, 70, 60, 230), 0, 1.6f);  // may be a jump
         }
     }
 
@@ -746,7 +754,7 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
         if (lv || (h->key && !h->user)) {
             char e[32];
             std::snprintf(e, sizeof(e), "e=%.6f", h->error);
-            dl->AddText(ImVec2(ht.sa.x, ht.sb.y + 2), showErr ? errorColor(h->error, settings.maxError) : IM_COL32(220, 220, 220, 220), e);
+            dl->AddText(ImVec2(ht.sa.x, ht.sb.y + 2), showErr ? errorColor(h->error, h->fb, h->suspect, settings) : IM_COL32(220, 220, 220, 220), e);
         }
         if (sel)
             for (ImVec2 c : {ht.pq[0], ht.pq[1], ht.pq[2], ht.pq[3], ht.sa, ImVec2(ht.sb.x, ht.sa.y), ht.sb, ImVec2(ht.sa.x, ht.sb.y)})
@@ -1158,6 +1166,45 @@ bool trackerHotkeys(App& app, UiState& ui) {
 
 // =================================================================== the Tracker tab
 
+// A track's errors over its frames, as a share of what stops it: the match error (solid) and the backward
+// error (blue). The dashed line is the limit. Click to go to a frame.
+static void drawErrorCurve(App& app, Node* n, const json& t) {
+    const auto keys = track::keysOf(t);
+    if (keys.size() < 2) return;
+    const track::Settings s = track::settingsOf(n->params.data);
+    const float w = std::max(80.0f, ImGui::GetContentRegionAvail().x), h = 54;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##errorcurve", ImVec2(w, h));
+    const bool hover = ImGui::IsItemHovered();
+    const double f0 = keys.front().frame, f1 = keys.back().frame, top = 1.25;
+    auto X = [&](double f) { return p.x + 3 + (float)((f - f0) / (f1 - f0)) * (w - 6); };
+    auto Y = [&](double share) { return p.y + h - 2 - (float)(std::clamp(share, 0.0, top) / top) * (h - 4); };
+    auto match = [&](const track::Key& k) { return track::errorOf(k) / std::max(1e-6, s.maxError); };
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(p, ImVec2(p.x + w, p.y + h), true);
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(0, 0, 0, 70), 3);
+    for (float x = p.x; x < p.x + w; x += 8) dl->AddLine(ImVec2(x, Y(1)), ImVec2(x + 4, Y(1)), IM_COL32(240, 70, 60, 150));
+    for (size_t i = 0; i + 1 < keys.size(); ++i) {
+        const track::Key &a = keys[i], &b = keys[i + 1];
+        if (b.frame - a.frame > 1.5) continue;  // a gap
+        if (a.fb >= 0 && b.fb >= 0) dl->AddLine(ImVec2(X(a.frame), Y(a.fb / s.fbMaxError)), ImVec2(X(b.frame), Y(b.fb / s.fbMaxError)), IM_COL32(90, 170, 255, 200));
+        dl->AddLine(ImVec2(X(a.frame), Y(match(a))), ImVec2(X(b.frame), Y(match(b))), errorColor(track::errorOf(b), -1, track::kFine, s), 1.4f);
+    }
+    for (auto& k : keys)
+        if (k.suspect != track::kFine) dl->AddLine(ImVec2(X(k.frame), p.y), ImVec2(X(k.frame), p.y + h), IM_COL32(240, 70, 60, 220), 2);
+    if (app.frame >= f0 && app.frame <= f1) dl->AddLine(ImVec2(X(app.frame), p.y), ImVec2(X(app.frame), p.y + h), IM_COL32(255, 196, 70, 160));
+    dl->PopClipRect();
+    if (!hover) return;
+    const double f = std::round(f0 + (f1 - f0) * std::clamp((ImGui::GetIO().MousePos.x - p.x - 3) / (w - 6), 0.0f, 1.0f));
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) app.frame = f;
+    const auto k = track::keyAt(t, f);
+    if (!k) ImGui::SetTooltip("%s, frame %g: not tracked", t.value("name", "track").c_str(), f);
+    else if (k->fb < 0) ImGui::SetTooltip("%s, frame %g\nmatch error %.4g (limit %.4g)", t.value("name", "track").c_str(), f, track::errorOf(*k), s.maxError);
+    else
+        ImGui::SetTooltip("%s, frame %g\nmatch error %.4g (limit %.4g)\nbackward error %.2f px (limit %.4g)%s%s", t.value("name", "track").c_str(), f,
+                          track::errorOf(*k), s.maxError, k->fb, s.fbMaxError, k->suspect ? "\nmay be a jump: " : "", track::suspectText(k->suspect));
+}
+
 void drawTrackerPanel(App& app, UiState& ui, Node* n) {
     TrackerState& st = ui.tracker;
     const std::string name = n->name;
@@ -1286,8 +1333,13 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
             flag("R", false);
             flag("S", false);
             ImGui::TableNextColumn();
-            if (k) ImGui::Text("%.4g", track::errorOf(*k));
+            if (k && k->suspect != track::kFine) ImGui::TextColored(ImVec4(1, 0.4f, 0.35f, 1), "%.4g !", track::errorOf(*k));
+            else if (k) ImGui::Text("%.4g", track::errorOf(*k));
             else ImGui::TextDisabled("-");
+            if (k && ImGui::IsItemHovered()) {
+                if (k->fb >= 0) ImGui::SetTooltip("backward error %.2f px%s%s", k->fb, k->suspect ? "\nmay be a jump: " : "", track::suspectText(k->suspect));
+                else ImGui::SetTooltip("match error (this frame wasn't checked for a jump)");
+            }
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -1299,6 +1351,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
         ImGui::SetWindowFocus(ui.win("Curve Editor").c_str());
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("the tracks' curves in the Curve Editor");
+    if (!tracks.empty()) drawErrorCurve(app, n, tracks[st.sel.empty() ? 0 : *st.sel.begin()]);
     if (tracks.empty()) ImGui::TextDisabled("add track, or Ctrl+Alt+click in the viewer, to place a track on a corner or spot.");
 
     // ---- buttons
