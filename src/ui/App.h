@@ -658,6 +658,8 @@ private:
         int track = -1;
         double frame = 0, x = 0, y = 0, score = 1;
         double a = 1, b = 0, c = 0, d = 1;
+        double fb = -1;   // the jump check (track::Key)
+        int suspect = 0;
         double f2 = 0;
     };
     struct TrackPass;  // (App.cpp)

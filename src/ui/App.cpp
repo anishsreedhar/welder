@@ -1916,6 +1916,9 @@ struct Job {
     track::Pattern pat;
     int since = 0;
     bool alive = true;
+    track::History past;          // for the jump check
+    track::Plane last;            // the search plane of the last frame tracked, and that frame
+    double lastFrame = 1e30;
 };
 
 struct Ctx {
@@ -1964,6 +1967,9 @@ struct StepOut {
     bool ok = false;
     double x = 0, y = 0, error = 1;  // the track point (feature - offset)
     track::Warp w;
+    double fb = -1;
+    int suspect = track::kFine;
+    std::string stopped;  // why, when !ok
     TrackLive live;
 };
 
@@ -1977,6 +1983,7 @@ StepOut stepJob(Ctx& c, Job& j, double f, int dir) {
         j.offx = ox;
         j.offy = oy;
         j.vx = j.vy = 0;
+        j.past = {};
         grab(c, j, f - dir);
     }
     const double px = j.fx + (c.s.predict ? j.vx : 0), py = j.fy + (c.s.predict ? j.vy : 0);
@@ -2000,7 +2007,42 @@ StepOut stepJob(Ctx& c, Job& j, double f, int dir) {
     o.live.d = r.w.d;
     if (!r.ok || r.error > c.s.maxError) {
         o.error = r.error;
+        char b[96];
+        std::snprintf(b, sizeof(b), "error %.4f above max_error %.4f", r.error, c.s.maxError);
+        o.stopped = b;
         return o;
+    }
+    if (c.s.fbCheck) {
+        auto previous = [&](const Box& region, track::Plane& out) {  // mostly inside the plane already searched there
+            if (std::fabs(j.lastFrame - (f - dir)) < 1e-6 && track::cropPlane(j.last, region, out)) return true;
+            ImagePtr was = c.e.renderRegion(c.src, f - dir, region);
+            if (!was) return false;
+            out = track::planeFrom(*was, region, c.s);
+            return true;
+        };
+        const double reach = 0.5 * std::max(j.sb[2] - j.sb[0], j.sb[3] - j.sb[1]);
+        const track::Check k = track::checkStep(r, pl, previous, j.pat, j.fx, j.fy, j.w, reach, j.past, c.s);
+        o.fb = k.fb;
+        if (k.suspect != track::kFine && c.s.onJump != "continue") {
+            if (c.s.onJump != "flag") {
+                o.error = r.error;
+                char b[160];
+                std::snprintf(b, sizeof(b), k.suspect == track::kJumped ? "it looks like a jump: %s, by %.1f px" : "it looks like a jump: %s",
+                              track::suspectText(k.suspect), k.fb);
+                o.stopped = b;
+                return o;
+            }
+            o.suspect = k.suspect;
+        }
+        o.live.error = r.error;  // (the check may have found the feature itself instead)
+        o.live.fx = r.x;
+        o.live.fy = r.y;
+        o.live.a = r.w.a;
+        o.live.b = r.w.b;
+        o.live.c = r.w.c;
+        o.live.d = r.w.d;
+        if (k.suspect != track::kFine) j.past = {};  // carrying on from there: a new feature, a new motion
+        else j.past.add(r.error, k.miss, r.x - j.fx, r.y - j.fy);
     }
     j.vx = r.x - j.fx;
     j.vy = r.y - j.fy;
@@ -2011,6 +2053,10 @@ StepOut stepJob(Ctx& c, Job& j, double f, int dir) {
     if (track::shouldRegrab(c.s, r.error, j.since)) {
         j.pat = track::grabPattern(pl, j.fx, j.fy, j.w, j.pb[0], j.pb[1], j.pb[2], j.pb[3]);
         j.since = 0;
+    }
+    if (c.s.fbCheck) {
+        j.last = std::move(pl);
+        j.lastFrame = f;
     }
     o.ok = true;
     o.x = r.x - j.offx;
@@ -2160,6 +2206,8 @@ void App::trackRun(std::string name, std::vector<int> which, double from, double
         r.b = o.w.b;
         r.c = o.w.c;
         r.d = o.w.d;
+        r.fb = o.fb;
+        r.suspect = o.suspect;
         return r;
     };
     try {
@@ -2223,6 +2271,7 @@ void App::trackRun(std::string name, std::vector<int> which, double from, double
                             auto k = track::keyAt(j.track, f);
                             if (k && k->user) {
                                 setupJob(c, j, j.track, j.index, f);
+                                j.past = {};
                                 grab(c, j, f);
                                 ++alive;
                                 continue;
@@ -2232,11 +2281,15 @@ void App::trackRun(std::string name, std::vector<int> which, double from, double
                         if (o.live.rgba) live.push_back(o.live);
                         if (!o.ok) {
                             j.alive = false;
-                            char b[200];
-                            std::snprintf(b, sizeof(b), "%s stopped at frame %g (error %.4f above max_error %.4f)",
-                                          j.track.value("name", "track").c_str(), f, o.error, st.maxError);
-                            say(b);
+                            char b[64];
+                            std::snprintf(b, sizeof(b), " stopped at frame %g", f);
+                            say(j.track.value("name", "track") + b + (o.stopped.empty() ? "" : " (" + o.stopped + ")"));
                             continue;
+                        }
+                        if (o.suspect != track::kFine) {
+                            char b[64];
+                            std::snprintf(b, sizeof(b), ": check frame %g, ", f);
+                            say(j.track.value("name", "track") + b + track::suspectText(o.suspect));
                         }
                         out.push_back(setRes(j.index, f, o));
                         ++alive;
@@ -2317,6 +2370,8 @@ void App::trackRun(std::string name, std::vector<int> which, double from, double
                         o.y = A.y + (B.y - A.y) * t;
                         o.w = {A.w.a + (B.w.a - A.w.a) * t, A.w.b + (B.w.b - A.w.b) * t, A.w.c + (B.w.c - A.w.c) * t, A.w.d + (B.w.d - A.w.d) * t};
                         o.error = std::max(A.error, B.error);
+                        o.fb = std::max(A.fb, B.fb);
+                        o.suspect = A.suspect != track::kFine ? A.suspect : B.suspect;
                     } else {
                         o = hf ? fwd[f] : bwd[f];
                     }
@@ -3115,6 +3170,8 @@ void App::pollTracking() {
                 k.b = r.b;
                 k.c = r.c;
                 k.d = r.d;
+                k.fb = r.fb;
+                k.suspect = r.suspect;
                 track::setKey(tracks[r.track], k);
             }
             n->paramsChanged();

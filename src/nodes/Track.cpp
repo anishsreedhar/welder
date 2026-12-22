@@ -40,6 +40,8 @@ std::vector<Key> keysOf(const json& t) {
             k.c = e[7].get<double>();
             k.d = e[8].get<double>();
         }
+        if (e.size() > 9 && e[9].is_number()) k.fb = e[9].get<double>();
+        if (e.size() > 10 && e[10].is_number()) k.suspect = std::clamp((int)e[10].get<double>(), (int)kFine, (int)kFarOff);
         r.push_back(k);
     }
     std::sort(r.begin(), r.end(), [](const Key& a, const Key& b) { return a.frame < b.frame; });
@@ -51,8 +53,13 @@ json keysJson(const std::vector<Key>& keys) {
     auto rnd = [](double v, double q) { return std::round(v * q) / q; };
     for (auto& k : keys) {
         json e = {k.frame, rnd(k.x, 1000), rnd(k.y, 1000), rnd(k.score, 100000), k.user ? 1 : k.filled ? 2 : 0};
-        if (!identityWarp(k.a, k.b, k.c, k.d))
+        const bool checked = !k.user && !k.filled && (k.fb >= 0 || k.suspect != kFine);  // (a key placed by hand is trusted)
+        if (checked || !identityWarp(k.a, k.b, k.c, k.d))
             for (double v : {k.a, k.b, k.c, k.d}) e.push_back(rnd(v, 100000));
+        if (checked) {
+            e.push_back(rnd(k.fb, 1000));
+            e.push_back(k.suspect);
+        }
         a.push_back(e);
     }
     return a;
@@ -249,6 +256,9 @@ Settings settingsOf(const json& p) {
     s.maxIter = std::max(1, (int)num("max_iter", 100));
     s.epsilon = std::max(1e-5, num("epsilon", 0.01));
     s.maxError = p.contains("max_error") ? num("max_error", 0.2) : p.contains("min_score") ? 1.0 - num("min_score", 0.8) : 0.2;
+    s.fbCheck = flag("fb_check", true);
+    s.fbMaxError = std::max(0.01, num("fb_max_error", 1.0));
+    s.onJump = str("on_jump", "stop");
     s.clamp = flag("clamp_footage", true);
     s.warp = str("warp", "Translate");
     s.predict = flag("predict_track", false);
@@ -562,6 +572,122 @@ StepResult trackStep(const Plane& search, const Pattern& pat, double px, double 
     r.error = std::clamp(err, 0.0, 1.0);
     r.iterations = it;
     return r;
+}
+
+// ------------------------------------------------------------------ jump checks
+
+namespace {
+constexpr size_t kHistory = 10;    // steps the running medians cover
+constexpr size_t kEnough = 5;      // steps before they say anything
+constexpr double kNear = 3;        // px around the last position the way back is looked for first
+double median(std::vector<double> v) {
+    if (v.empty()) return 0;
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+}
+}  // namespace
+
+void History::add(double error, double miss, double dx, double dy) {
+    for (auto [list, v] : {std::pair{&errors, error}, std::pair{&misses, miss}}) {
+        list->push_back(v);
+        if (list->size() > kHistory) list->erase(list->begin());
+    }
+    vx = dx;
+    vy = dy;
+}
+
+bool cropPlane(const Plane& pl, const Box& r, Plane& out) {
+    const int ox = r.x1 - (int)std::lround(pl.x0), oy = r.y1 - (int)std::lround(pl.y0);
+    if (r.width() <= 0 || r.height() <= 0 || ox < 0 || oy < 0 || ox + r.width() > pl.w || oy + r.height() > pl.h) return false;
+    out.w = r.width();
+    out.h = r.height();
+    out.x0 = r.x1;
+    out.y0 = r.y1;
+    out.v.resize((size_t)out.w * out.h);
+    for (int j = 0; j < out.h; ++j)
+        std::copy_n(pl.v.begin() + (size_t)(oy + j) * pl.w + ox, out.w, out.v.begin() + (size_t)j * out.w);
+    return true;
+}
+
+namespace {
+
+// The area the pattern, as warp w shows it, can cover with its centre within `radius` of (x, y).
+Box areaAround(const Pattern& pat, const Warp& w, double x, double y, double radius) {
+    double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
+    for (double u : {pat.x1, pat.x1 + pat.w})
+        for (double v : {pat.y1, pat.y1 + pat.h}) {
+            double px, py;
+            w.apply(u, v, px, py);
+            x1 = std::min(x1, px);
+            y1 = std::min(y1, py);
+            x2 = std::max(x2, px);
+            y2 = std::max(y2, py);
+        }
+    return Box((int)std::floor(x + x1 - radius) - 2, (int)std::floor(y + y1 - radius) - 2, (int)std::ceil(x + x2 + radius) + 2,
+               (int)std::ceil(y + y2 + radius) + 2);
+}
+
+Check judgeStep(const StepResult& m, const Plane& cur, const PlaneSource& previous, const Pattern& pat, double lastX, double lastY,
+                const Warp& lastW, double reach, const History& h, const Settings& s) {
+    Check c;
+    c.miss = std::hypot(m.x - lastX - h.vx, m.y - lastY - h.vy);
+    const Pattern now = grabPattern(cur, m.x, m.y, m.w, pat.x1, pat.y1, pat.x1 + pat.w, pat.y1 + pat.h);
+    auto find = [&](double x, double y, double radius) {  // the new pattern on the previous frame, within radius of (x, y)
+        const Box b = areaAround(pat, lastW, x, y, radius);
+        Plane pl;
+        StepResult r;
+        if (previous(b, pl)) r = trackStep(pl, now, x, y, lastW, s);
+        return r;
+    };
+    auto off = [&](const StepResult& r) { return std::hypot(r.x - lastX, r.y - lastY); };
+    const StepResult near = find(lastX, lastY, kNear);
+    if (near.ok) c.fb = off(near);
+    if (c.miss > kNear) {
+        // The step isn't where the motion pointed: was the new feature already somewhere else on the previous
+        // frame? Where it would have come from with the track's own motion, matching as well as the last
+        // position does is enough, unless the track always moves like this (a shaky shot: its last motion
+        // says little, and may point at a neighbouring marker). Anywhere else it has to match clearly better: a shaky shot of identical
+        // markers has as good a match on every one of them.
+        const double nearErr = near.ok ? near.error : s.maxError;
+        const bool unusual = h.misses.empty() || c.miss > 4 * median(h.misses);
+        const StepResult moved = unusual ? find(m.x - h.vx, m.y - h.vy, std::clamp(0.2 * reach, 4.0, 16.0)) : StepResult{};
+        const StepResult any = find(lastX, lastY, reach);
+        if (moved.ok && moved.error <= nearErr * 1.25 + 0.02) c.fb = std::max(c.fb, off(moved));
+        if (any.ok && any.error + 0.05 < nearErr) c.fb = std::max(c.fb, off(any));
+    }
+    const double usual = median(h.errors);
+    if (c.fb > s.fbMaxError) c.suspect = kJumped;
+    else if (h.errors.size() >= kEnough && m.error > usual + 0.1 && m.error > 3 * usual) c.suspect = kScoreDrop;
+    else if (h.misses.size() >= kEnough && c.miss > 0.5 * reach && c.miss > 4 * median(h.misses)) c.suspect = kFarOff;
+    return c;
+}
+
+}  // namespace
+
+Check checkStep(StepResult& m, const Plane& cur, const PlaneSource& previous, const Pattern& pat, double lastX, double lastY,
+                const Warp& lastW, double reach, const History& h, const Settings& s) {
+    const Check c = judgeStep(m, cur, previous, pat, lastX, lastY, lastW, reach, h, s);
+    if (c.suspect != kJumped) return c;
+    const double x = lastX + h.vx, y = lastY + h.vy, r = std::clamp(0.2 * reach, 4.0, 16.0);
+    const Box b = areaAround(pat, lastW, x, y, r);
+    Plane near;
+    if (!cropPlane(cur, b, near)) return c;
+    const StepResult other = trackStep(near, pat, x, y, lastW, s);
+    if (!other.ok || other.error > s.maxError || other.error > m.error + 0.05) return c;
+    Check o = judgeStep(other, cur, previous, pat, lastX, lastY, lastW, reach, h, s);
+    if (o.suspect != kFine) return c;
+    o.recovered = true;
+    m = other;
+    return o;
+}
+
+const char* suspectText(int suspect) {
+    switch (suspect) {
+        case kJumped: return "it doesn't track back to where it came from";
+        case kScoreDrop: return "the match is suddenly much worse";
+        case kFarOff: return "it's far from where the motion pointed";
+        default: return "";
+    }
 }
 
 Match matchPattern(const std::vector<float>& img, int iw, int ih, const std::vector<float>& pat, int pw, int ph) {

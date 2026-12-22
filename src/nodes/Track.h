@@ -6,7 +6,7 @@
 //   {"name": "track 1", "enabled": true, "T": true, "R": false, "S": false,
 //    "pattern": [x1, y1, x2, y2],   // box relative to the feature (pixels)
 //    "search":  [x1, y1, x2, y2],
-//    "keys": [[frame, x, y, score, user (, a, b, c, d)], ...],   // sorted by frame
+//    "keys": [[frame, x, y, score, user (, a, b, c, d (, fb, suspect))], ...],   // sorted by frame
 //    "offsets": [[frame, ox, oy], ...]}                           // optional, sorted
 // (x, y) is the track point (track_x / track_y). The feature being matched sits at
 // the track point plus the offset (offset_x / offset_y): offset tracking moves the
@@ -15,10 +15,13 @@
 // score is the match quality (1 - error; 1 = perfect); user is 1 for keyframes
 // (positions placed by hand: keyframe tracking tracks between them) and 2 for filled
 // keys (estimated by Fill gaps where the feature was lost; see fillGaps). a b c d is the
-// pattern's shape on that frame (rotation / scale / affine warps), identity when absent.
+// pattern's shape on that frame (rotation / scale / affine warps), identity when absent. fb is the
+// backward check's error in pixels (-1: not checked) and suspect why the key may be a jump to
+// another feature (a Suspect value, 0: it isn't); see checkStep.
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,11 +31,16 @@
 
 namespace strata::track {
 
+// Why a tracked key may be on another feature than the one before it.
+enum Suspect { kFine = 0, kJumped = 1, kScoreDrop = 2, kFarOff = 3 };
+
 struct Key {
     double frame = 0, x = 0, y = 0, score = 1;
     bool user = false;
     bool filled = false;                // estimated by fillGaps, not tracked
     double a = 1, b = 0, c = 0, d = 1;  // pattern warp (linear part)
+    double fb = -1;                     // backward check error (px), -1: not checked
+    int suspect = kFine;
 };
 
 std::vector<Key> keysOf(const json& track);
@@ -76,6 +84,9 @@ struct Settings {
     int maxIter = 100;
     double epsilon = 0.01;                   // match accepted when the update is this small (px)
     double maxError = 0.2;                   // a track stops above this error
+    bool fbCheck = true;                     // check each step for a jump to another feature (checkStep)
+    double fbMaxError = 1.0;                 // px the backward check may be off by
+    std::string onJump = "stop";             // stop | flag | continue
     bool clamp = true;                       // clamp super-white, sub-zero footage
     std::string warp = "Translate";          // Translate | Translate/Rotate | Translate/Scale | Translate/Rotate/Scale | Affine
     bool predict = false;                    // predict track (from its motion so far)
@@ -136,6 +147,37 @@ struct StepResult {
 // an exhaustive correlation search for the position, then iterative refinement of the
 // position and (per the warp type) rotation / scale / shape.
 StepResult trackStep(const Plane& search, const Pattern& pat, double px, double py, const Warp& w0, const Settings& s);
+
+// ------------------------------------------------------------------ jump checks
+// A match can be good and still be the wrong feature: when something hides the feature, a look-alike
+// inside the search area scores as well. checkStep looks at a step that matched and says whether it
+// may have jumped.
+//
+// What the track did over its last steps.
+struct History {
+    double vx = 0, vy = 0;               // the last step's motion
+    std::vector<double> errors, misses;  // of the last steps: the match error, and how far off (vx, vy) was
+    void add(double error, double miss, double dx, double dy);
+};
+// The part of `pl` over `region`; false when `pl` doesn't cover it.
+bool cropPlane(const Plane& pl, const Box& region, Plane& out);
+// The tracked signal of the frame the step came from, over a region.
+using PlaneSource = std::function<bool(const Box& region, Plane& out)>;
+struct Check {
+    double fb = -1;        // how far from (lastX, lastY) the new position tracks back to (px)
+    double miss = 0;       // how far the step is from the motion so far (px)
+    int suspect = kFine;
+    bool recovered = false;  // m was a jump, and is now the feature itself
+};
+// Check the step from (lastX, lastY, lastW) on the previous frame to `m`, found in `cur` with `pat`.
+// When it jumped although the feature is where it should be, matching about as well (identical markers:
+// which one wins the search is chance), `m` becomes that match.
+// `reach` is how far the search area goes from its centre (px).
+// The way back uses a pattern grabbed at the new position: the old one would find the old feature
+// again from anywhere near it, and call a jump perfect.
+Check checkStep(StepResult& m, const Plane& cur, const PlaneSource& previous, const Pattern& pat, double lastX, double lastY,
+                const Warp& lastW, double reach, const History& h, const Settings& s);
+const char* suspectText(int suspect);
 
 // The correlation search alone (translation only) — kept for the planar and camera trackers.
 struct Match {
